@@ -11,6 +11,7 @@ struct Item: Codable, Identifiable, Hashable {
     var folder: String?
     var place: String?
     var guid: String?
+    var viewOffset, viewCount, lastViewedAt: Int?
     struct Tag: Codable, Hashable { let tag: String }
     // Audiobook agents store narrators as styles and series as "Series: …" moods.
     var narrators: String { (Style ?? []).map(\.tag).joined(separator: ", ") }
@@ -255,6 +256,23 @@ struct PlexError: LocalizedError {
         guard let base else { return }
         let u = url(base, "/:/timeline", ["ratingKey": track.id, "key": "/library/metadata/\(track.id)", "state": state,
                     "time": "\(Int(seconds * 1000))", "duration": "\(track.duration ?? 0)"], token: token)
+        Task { _ = try? await data(u) }
+    }
+    // The 15 books Plex saw played most recently.
+    func recentlyPlayed() async throws -> [String] {
+        struct Track: Decodable { var parentRatingKey: String?; var lastViewedAt: Int? }
+        struct Tracks: Decodable { var Metadata: [Track]? }
+        let b: Box<Tracks> = try await get(url(base!, "/library/sections/\(library!)/all",
+            ["type": "10", "sort": "lastViewedAt:desc", "limit": "300"], token: token))
+        var ids: [String] = []
+        for t in b.MediaContainer.Metadata ?? [] where t.lastViewedAt != nil {
+            if let id = t.parentRatingKey, !ids.contains(id) { ids.append(id) }
+        }
+        return Array(ids.prefix(15))
+    }
+    func scrobble(_ track: Item) {
+        guard let base else { return }
+        let u = url(base, "/:/scrobble", ["key": track.id, "identifier": "com.plexapp.plugins.library"], token: token)
         Task { _ = try? await data(u) }
     }
     func signOut() {

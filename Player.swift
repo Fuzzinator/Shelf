@@ -93,6 +93,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     }
     private func finished() {
         report("stopped")
+        if tracks.indices.contains(index) { plex?.scrobble(tracks[index]) }
         if index + 1 < tracks.count { load(index + 1); save() }
         else if let book { playing = false; marks[book.id] = nil; persist() }
     }
@@ -106,7 +107,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         marks[book.id] = Bookmark(book: book, track: index, seconds: time, progress: total > 0 ? min(done / total, 1) : 0, date: Date())
         persist()
     }
-    private func persist() { UserDefaults.standard.set(try? JSONEncoder().encode(marks), forKey: "marks") }
+    func persist() { UserDefaults.standard.set(try? JSONEncoder().encode(marks), forKey: "marks") }
     private func nowPlaying() {
         guard let book, tracks.indices.contains(index) else { return }
         var info: [String: Any] = [

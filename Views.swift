@@ -170,6 +170,7 @@ struct LibraryView: View {
             error = nil
         } catch { self.error = "Can’t reach your server. Downloaded books still play." }
         loading = false
+        await player.sync(plex, books: books)
     }
 }
 
@@ -252,7 +253,10 @@ struct BookView: View {
         .listStyle(.plain).navigationBarTitleDisplayMode(.inline)
         .sheet(item: $inspecting) { InfoView(track: $0) }
         .task {
-            if book.folder == nil { Task { info = try? await plex.details(book) } }
+            if book.folder == nil {
+                Task { info = try? await plex.details(book) }
+                Task { if let fresh = try? await plex.tracks(book) { player.adopt(book, tracks: fresh) } }
+            }
             if let local = downloads.saved[book.id] { tracks = local.tracks; return }
             do { tracks = try await plex.tracks(book) }
             catch { self.error = "Couldn’t load chapters. Go back and try again." }
