@@ -9,7 +9,9 @@ targets:
     sources:
       - path: .
         includes: ["*.swift"]
+      - path: Assets.xcassets
     settings:
+      ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
       SWIFT_VERSION: "5.0"
       TARGETED_DEVICE_FAMILY: "1,2"
     info:
