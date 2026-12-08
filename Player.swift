@@ -110,7 +110,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     private func nowPlaying() {
         guard let book, tracks.indices.contains(index) else { return }
         var info: [String: Any] = [
-            MPMediaItemPropertyTitle: tracks[index].title, MPMediaItemPropertyAlbumTitle: book.title,
+            MPMediaItemPropertyTitle: book.folder == nil ? tracks[index].label(index + 1) : tracks[index].title, MPMediaItemPropertyAlbumTitle: book.title,
             MPMediaItemPropertyArtist: book.author, MPMediaItemPropertyPlaybackDuration: length,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: time,
             MPNowPlayingInfoPropertyPlaybackRate: playing ? speed : 0]

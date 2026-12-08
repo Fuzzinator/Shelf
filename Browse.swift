@@ -1,0 +1,61 @@
+import SwiftUI
+
+// One row of a collection or folder listing. Folders have no ratingKey.
+struct Node: Decodable, Identifiable {
+    let key, title: String
+    var ratingKey, type, parentTitle, thumb: String?
+    var duration: Int?
+    var Media: [Item.Medium]?
+    var id: String { key }
+    var item: Item? {
+        ratingKey.map { Item(ratingKey: $0, title: title, parentTitle: parentTitle, thumb: thumb, duration: duration, Media: Media) }
+    }
+    var fileName: String { Media?.first?.Part.first?.file.map { ($0 as NSString).lastPathComponent } ?? title }
+}
+
+struct BrowseView: View {
+    @Environment(Plex.self) private var plex
+    @Environment(Player.self) private var player
+    let title, path: String
+    @State private var nodes: [Node] = []
+    @State private var status: String? = "Loading…"
+
+    var body: some View {
+        List {
+            if let status { Text(status).foregroundStyle(.secondary) }
+            ForEach(nodes) { n in
+                if n.type == "album", let book = n.item {
+                    NavigationLink { BookView(book: book) } label: { row(book, n.title, n.parentTitle) }
+                } else if n.type == "track" {
+                    Button { play(n) } label: { Label(n.fileName, systemImage: "play.circle") }
+                } else {
+                    NavigationLink { BrowseView(title: n.title, path: n.key) } label: {
+                        if let item = n.item { row(item, n.title, nil) }
+                        else { Label(n.title, systemImage: "folder") }
+                    }
+                }
+            }
+        }
+        .listStyle(.plain).navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+        .task {
+            do { nodes = try await plex.browse(path); status = nodes.isEmpty ? "Nothing here yet." : nil }
+            catch { status = "Couldn’t load this. Go back and try again." }
+        }
+    }
+    private func row(_ item: Item, _ name: String, _ detail: String?) -> some View {
+        HStack(spacing: 12) {
+            Cover(book: item).frame(width: 56)
+            VStack(alignment: .leading) {
+                Text(name).font(.system(.body, design: .serif, weight: .semibold))
+                if let detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
+            }
+        }
+    }
+    // Plays the files in this folder in order, starting with the one tapped.
+    private func play(_ node: Node) {
+        let tracks = nodes.filter { $0.type == "track" }.compactMap(\.item)
+        let id = "folder" + String(path.map { $0.isLetter || $0.isNumber ? $0 : "-" })
+        let book = Item(ratingKey: id, title: title, parentTitle: node.parentTitle, thumb: node.thumb, folder: path)
+        player.play(book, tracks: tracks, plex: plex, at: tracks.firstIndex { $0.id == node.ratingKey })
+    }
+}

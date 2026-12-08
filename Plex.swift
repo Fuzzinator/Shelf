@@ -6,10 +6,22 @@ struct Item: Codable, Identifiable, Hashable {
     var parentTitle, thumb, summary: String?
     var duration, addedAt, year: Int?
     var Media: [Medium]?
+    var studio: String?
+    var Style, Mood: [Tag]?
+    var folder: String?
+    struct Tag: Codable, Hashable { let tag: String }
+    // Audiobook agents store narrators as styles and series as "Series: …" moods.
+    var narrators: String { (Style ?? []).map(\.tag).joined(separator: ", ") }
+    var series: String { (Mood ?? []).map(\.tag).filter { $0.hasPrefix("Series:") }.joined(separator: "\n") }
+    // Unmatched tracks are often titled after their file; show a part number instead.
+    func label(_ n: Int) -> String {
+        let name = Media?.first?.Part.first?.file.map { (($0 as NSString).lastPathComponent as NSString).deletingPathExtension }
+        return title == name ? "Part \(n)" : title
+    }
     var id: String { ratingKey }
     var author: String { parentTitle ?? "Unknown author" }
     struct Medium: Codable, Hashable { let Part: [FilePart] }
-    struct FilePart: Codable, Hashable { let key: String }
+    struct FilePart: Codable, Hashable { let key: String; var file: String? }
 }
 private struct Box<T: Decodable>: Decodable { let MediaContainer: T }
 private struct Items: Decodable { var Metadata: [Item]? }
@@ -121,7 +133,19 @@ struct Library: Identifiable, Hashable { let id, title: String }
         let b: Box<Items> = try await get(url(base!, "/library/sections/\(library!)/all", ["type": "9"], token: token))
         return b.MediaContainer.Metadata ?? []
     }
+    func browse(_ path: String) async throws -> [Node] {
+        struct Nodes: Decodable { var Metadata: [Node]? }
+        let parts = URLComponents(string: path)!
+        let query = Dictionary((parts.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { a, _ in a })
+        let b: Box<Nodes> = try await get(url(base!, parts.path, query, token: token))
+        return b.MediaContainer.Metadata ?? []
+    }
+    func details(_ book: Item) async throws -> Item? {
+        let b: Box<Items> = try await get(url(base!, "/library/metadata/\(book.id)", token: token))
+        return b.MediaContainer.Metadata?.first
+    }
     func tracks(_ book: Item) async throws -> [Item] {
+        if let folder = book.folder { return try await browse(folder).filter { $0.type == "track" }.compactMap(\.item) }
         let b: Box<Items> = try await get(url(base!, "/library/metadata/\(book.id)/children", token: token))
         return b.MediaContainer.Metadata ?? []
     }

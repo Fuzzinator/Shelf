@@ -109,11 +109,19 @@ struct LibraryView: View {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(alignment: .top, spacing: 16) {
                                 ForEach(recent, id: \.book.id) { m in
-                                    tile(m.book, progress: m.progress).frame(width: 160)
+                                    tile(books.first { $0.id == m.book.id } ?? m.book, progress: m.progress).frame(width: 160)
                                 }
                             }.padding(.bottom, 8)
                         }
                         Text("All books").font(.system(.title2, design: .serif, weight: .semibold))
+                    }
+                    if search.isEmpty, let lib = plex.library {
+                        HStack {
+                            NavigationLink { BrowseView(title: "Collections", path: "/library/sections/\(lib)/collections") }
+                            label: { Label("Collections", systemImage: "square.stack").frame(maxWidth: .infinity) }
+                            NavigationLink { BrowseView(title: "Folders", path: "/library/sections/\(lib)/folder") }
+                            label: { Label("Folders", systemImage: "folder").frame(maxWidth: .infinity) }
+                        }.buttonStyle(.bordered).controlSize(.large)
                     }
                     if loading { ProgressView().frame(maxWidth: .infinity) }
                     if let error { Text(error); Button("Try again") { Task { await load() } } }
@@ -179,6 +187,7 @@ struct BookView: View {
     @Environment(Downloads.self) private var downloads
     let book: Item
     @State private var tracks: [Item] = []
+    @State private var info: Item?
     @State private var error: String?
 
     var body: some View {
@@ -187,6 +196,11 @@ struct BookView: View {
                 Cover(book: book).frame(maxWidth: 240)
                 Text(book.title).font(.system(.title, design: .serif, weight: .bold))
                 Text(book.author).foregroundStyle(.secondary)
+                if let info {
+                    if !info.series.isEmpty { Text(info.series).font(.subheadline) }
+                    if !info.narrators.isEmpty { Text("Narrated by \(info.narrators)").font(.subheadline) }
+                    Text([info.year.map(String.init), info.studio].compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+                }
                 Button { player.play(book, tracks: tracks, plex: plex) } label: {
                     Label(player.marks[book.id] == nil ? "Play" : "Resume", systemImage: "play.fill").frame(maxWidth: .infinity)
                 }.buttonStyle(.borderedProminent).controlSize(.large).disabled(tracks.isEmpty)
@@ -207,7 +221,7 @@ struct BookView: View {
             ForEach(Array(tracks.enumerated()), id: \.element.id) { i, t in
                 Button { player.play(book, tracks: tracks, plex: plex, at: i) } label: {
                     HStack {
-                        Text(t.title).foregroundStyle(player.book?.id == book.id && player.index == i ? Color.accentColor : .primary)
+                        Text(book.folder == nil ? t.label(i + 1) : t.title).foregroundStyle(player.book?.id == book.id && player.index == i ? Color.accentColor : .primary)
                         Spacer()
                         Text(clock(Double(t.duration ?? 0) / 1000)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     }
@@ -216,6 +230,7 @@ struct BookView: View {
         }
         .listStyle(.plain).navigationBarTitleDisplayMode(.inline)
         .task {
+            if book.folder == nil { Task { info = try? await plex.details(book) } }
             if let local = downloads.saved[book.id] { tracks = local.tracks; return }
             do { tracks = try await plex.tracks(book) }
             catch { self.error = "Couldn’t load chapters. Go back and try again." }
@@ -235,7 +250,7 @@ struct NowPlayingView: View {
                 Cover(book: book).frame(maxWidth: 340)
                 VStack(spacing: 4) {
                     Text(book.title).font(.system(.title2, design: .serif, weight: .bold))
-                    Text(player.tracks[player.index].title).foregroundStyle(.secondary)
+                    Text(book.folder == nil ? player.tracks[player.index].label(player.index + 1) : player.tracks[player.index].title).foregroundStyle(.secondary)
                 }.multilineTextAlignment(.center).lineLimit(2)
                 VStack {
                     Slider(value: Binding(get: { drag ?? player.time }, set: { drag = $0 }), in: 0...max(player.length, 1)) { editing in
