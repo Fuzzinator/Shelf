@@ -39,6 +39,10 @@ struct Server: Decodable, Identifiable {
     var id: String { clientIdentifier }
 }
 struct Library: Identifiable, Hashable { let id, title: String }
+struct PlexError: LocalizedError {
+    let status: Int
+    var errorDescription: String? { "Plex returned error \(status)." }
+}
 
 @MainActor @Observable final class Plex {
     var accountToken = UserDefaults.standard.string(forKey: "account")
@@ -59,6 +63,7 @@ struct Library: Identifiable, Hashable { let id, title: String }
         var q = query
         q["X-Plex-Token"] = t
         c.queryItems = q.map { URLQueryItem(name: $0.key, value: $0.value) }
+        c.percentEncodedQuery = c.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         return c.url!
     }
     func media(_ path: String) -> URL { url(base!, path, token: token) }
@@ -73,7 +78,8 @@ struct Library: Identifiable, Hashable { let id, title: String }
         r.setValue(clientID, forHTTPHeaderField: "X-Plex-Client-Identifier")
         r.setValue("Shelf", forHTTPHeaderField: "X-Plex-Product")
         let (d, res) = try await URLSession.shared.data(for: r)
-        guard let h = res as? HTTPURLResponse, 200..<300 ~= h.statusCode else { throw URLError(.badServerResponse) }
+        guard let h = res as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard 200..<300 ~= h.statusCode else { throw PlexError(status: h.statusCode) }
         return d
     }
     private func get<T: Decodable>(_ u: URL) async throws -> T {
@@ -142,7 +148,7 @@ struct Library: Identifiable, Hashable { let id, title: String }
         q["id"] = id
         _ = try await data(url(base!, "/library/sections/\(library!)/all", q, token: token), method: "PUT")
     }
-    func save(_ r: AudibleBook, to id: String) async throws {
+    func save(_ r: AudibleBook, to id: String) async throws -> String? {
         var q: [String: String] = [:]
         func set(_ field: String, _ value: String?) {
             guard let value, !value.isEmpty else { return }
@@ -150,15 +156,18 @@ struct Library: Identifiable, Hashable { let id, title: String }
             q[field + ".locked"] = "1"
         }
         set("title", r.title)
-        set("summary", r.publisher_summary?.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression))
+        set("summary", r.publisher_summary?.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression).prefix(2500).description)
         set("studio", r.publisher_name)
         set("originallyAvailableAt", r.release_date)
         for (i, n) in (r.narrators ?? []).enumerated() { q["style[\(i)].tag.tag"] = n.name; q["style.locked"] = "1" }
         if let s = r.series?.first { q["mood[0].tag.tag"] = "Series: \(s.title)"; q["mood.locked"] = "1" }
-        try await edit(id, q)
+        do { try await edit(id, q) }
+        catch { return "Details not saved. \(error.localizedDescription)" }
         if let cover = r.product_images?["500"] {
-            _ = try await data(url(base!, "/library/metadata/\(id)/posters", ["url": cover], token: token), method: "POST")
+            do { _ = try await data(url(base!, "/library/metadata/\(id)/posters", ["url": cover], token: token), method: "POST") }
+            catch { return "Details saved, but the cover failed. \(error.localizedDescription)" }
         }
+        return nil
     }
     func unlock(_ id: String) async throws {
         let fields = ["title", "summary", "studio", "originallyAvailableAt", "style", "mood", "thumb"]

@@ -43,7 +43,7 @@ struct MatchSection: View {
                 Button("Unlock saved details") {
                     Task {
                         do { try await plex.unlock(bookID); message = "Unlocked. A Plex refresh can now replace them." }
-                        catch { message = "Plex refused. Only the server owner can edit books." }
+                        catch { message = "Couldn’t unlock. \(error.localizedDescription)" }
                     }
                 }
             }
@@ -119,8 +119,11 @@ struct MatchSearch: View {
     private func apply(_ r: AudibleBook) {
         status = "Saving…"
         Task {
-            do { try await plex.save(r, to: book.id); await done(); dismiss() }
-            catch { status = "Couldn’t save. Only the server owner can edit books." }
+            do {
+                let problem = try await plex.save(r, to: book.id)
+                await done()
+                if let problem { status = problem } else { dismiss() }
+            } catch { status = "Couldn’t save. \(error.localizedDescription)" }
         }
     }
 }
