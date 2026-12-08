@@ -35,6 +35,8 @@ struct Series: Identifiable {
         return ["", "book", "bk", "vol", "volume"].contains(t.lowercased()) ? nil : t
     }
 
+    static func letters(_ s: String) -> String { s.lowercased().filter(\.isLetter) }
+
     static func build(_ books: [Item], paths: [String: [(file: String, title: String)]]) -> (books: [Item], series: [Series]) {
         // Authors with at least one 01–09 book may also have a book 10 or higher.
         let numbered = Set(books.filter { split($0.title).number != nil }.map(\.author))
@@ -48,24 +50,30 @@ struct Series: Identifiable {
 
             // The series folder sits above whichever file or folder name carries the number.
             var parts = (paths[book.id]?.first?.file ?? "").split(whereSeparator: { $0 == "/" || $0 == "\\" }).map(String.init)
-            if let last = parts.popLast() { parts.append((last as NSString).deletingPathExtension) }
+            // With several files, their numbers are chapter numbers, not book numbers.
+            if let last = parts.popLast(), paths[book.id]?.count == 1 { parts.append((last as NSString).deletingPathExtension) }
             var number = fromTitle.number
             var folder: String?
             if let i = parts.lastIndex(where: { split($0, loose: loose).number != nil }) {
                 number = number ?? split(parts[i], loose: loose).number
-                if i > 0, parts[i - 1].caseInsensitiveCompare(book.author) != .orderedSame { folder = parts[i - 1] }
+                if i > 0, letters(parts[i - 1]) != letters(book.author) { folder = parts[..<i].joined(separator: "/") }
             }
             if let number { found.append((book, number, folder)) }
         }
-        // "Name 01", "Name 02" share a title; otherwise group by the series folder.
-        let titles = Dictionary(grouping: found) { $0.book.author + "|" + $0.book.title }
+        // Group by series folder. "Name 01", "Name 02" style titles group by name instead,
+        // unless they are only a few of the books in their folder.
+        func titleKey(_ b: Item) -> String { letters(b.author) + "|" + b.title }
+        let titles = Dictionary(grouping: found) { titleKey($0.book) }
+        let folders = Dictionary(grouping: found) { $0.folder ?? "" }
         let groups = Dictionary(grouping: found) { f -> String in
-            let shared = titles[f.book.author + "|" + f.book.title]!.count > 1
-            let name = shared ? f.book.title : f.folder ?? ""
-            return f.book.author + "|" + name
+            let shared = titles[titleKey(f.book)]!.count > 1
+            guard let folder = f.folder else { return shared ? "T" + f.book.title + "\n" + letters(f.book.author) : "" }
+            let alike = folders[folder]!.filter { titles[titleKey($0.book)]!.count > 1 }.count
+            return shared && alike * 2 > folders[folder]!.count ? "T" + f.book.title + "\n" + letters(f.book.author) : "F" + folder
         }
         let series = groups.compactMap { key, list -> Series? in
-            let name = String(key.dropFirst(list[0].book.author.count + 1))
+            let first = String(key.dropFirst().prefix { $0 != "\n" })
+            let name = key.hasPrefix("F") ? String(first.split(separator: "/").last ?? "") : first
             guard list.count > 1, !name.isEmpty else { return nil }
             let named = list.map { f -> (book: Item, number: Int, folder: String?) in
                 var f = f

@@ -10,6 +10,7 @@ struct Item: Codable, Identifiable, Hashable {
     var Style, Mood: [Tag]?
     var folder: String?
     var place: String?
+    var guid: String?
     struct Tag: Codable, Hashable { let tag: String }
     // Audiobook agents store narrators as styles and series as "Series: …" moods.
     var narrators: String { (Style ?? []).map(\.tag).joined(separator: ", ") }
@@ -133,6 +134,24 @@ struct Library: Identifiable, Hashable { let id, title: String }
     func books() async throws -> [Item] {
         let b: Box<Items> = try await get(url(base!, "/library/sections/\(library!)/all", ["type": "9"], token: token))
         return b.MediaContainer.Metadata ?? []
+    }
+    func matches(_ id: String, title: String, author: String) async throws -> [Candidate] {
+        struct Library: Decodable { let key: String; var agent, language: String? }
+        struct Libraries: Decodable { var Directory: [Library]? }
+        struct Results: Decodable { var SearchResult: [Candidate]? }
+        let all: Box<Libraries> = try await get(url(base!, "/library/sections", token: token))
+        let section = all.MediaContainer.Directory?.first { $0.key == library }
+        var query = ["manual": "1", "title": title, "artist": author]
+        query["agent"] = section?.agent
+        query["language"] = section?.language
+        let b: Box<Results> = try await get(url(base!, "/library/metadata/\(id)/matches", query, token: token))
+        return b.MediaContainer.SearchResult ?? []
+    }
+    func match(_ id: String, _ r: Candidate) async throws {
+        _ = try await data(url(base!, "/library/metadata/\(id)/match", ["guid": r.guid, "name": r.name], token: token), method: "PUT")
+    }
+    func unmatch(_ id: String) async throws {
+        _ = try await data(url(base!, "/library/metadata/\(id)/unmatch", token: token), method: "PUT")
     }
     var known: [String: Item] = [:]   // books with their cleaned titles
     func info(_ id: String) async throws -> FileInfo? {

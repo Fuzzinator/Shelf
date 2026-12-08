@@ -8,7 +8,7 @@ struct FileInfo: Decodable {
     }
     struct FilePart: Decodable { var file: String?; var size: Int?; var Stream: [Audio]? }
     struct Audio: Decodable { var samplingRate: Int? }
-    var title, parentTitle, grandparentTitle: String?
+    var title, parentTitle, grandparentTitle, parentRatingKey: String?
     var index, duration, addedAt: Int?
     var Media: [Medium]?
 
@@ -34,12 +34,14 @@ struct InfoView: View {
     @Environment(\.dismiss) private var dismiss
     let track: Item
     @State private var rows: [(String, String)] = []
+    @State private var bookID: String?
     @State private var status: String? = "Loading…"
 
     var body: some View {
         NavigationStack {
             List {
                 if let status { Text(status) }
+                if let bookID { MatchSection(bookID: bookID) }
                 ForEach(rows, id: \.0) { name, value in
                     VStack(alignment: .leading, spacing: 2) {
                         Text(name).font(.caption).foregroundStyle(.secondary)
@@ -51,7 +53,7 @@ struct InfoView: View {
             .toolbar { Button("Done") { dismiss() } }
         }
         .task {
-            do { rows = try await plex.info(track.id)?.rows ?? []; status = rows.isEmpty ? "No info found." : nil }
+            do { let file = try await plex.info(track.id); bookID = file?.parentRatingKey; rows = file?.rows ?? []; status = rows.isEmpty ? "No info found." : nil }
             catch { status = "Connect to your server to see file info." }
         }
     }
