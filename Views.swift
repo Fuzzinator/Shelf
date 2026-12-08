@@ -21,6 +21,7 @@ struct SetupView: View {
     @State private var servers: [Server] = []
     @State private var libraries: [Library] = []
     @State private var busy = false
+    @AppStorage("manual") private var manual = ""
     @State private var error: String?
 
     var body: some View {
@@ -29,6 +30,10 @@ struct SetupView: View {
                 if plex.accountToken == nil {
                     Button("Sign in with Plex") { run { try await plex.signIn { openURL($0) }; servers = try await plex.servers() } }
                 } else if libraries.isEmpty {
+                    Section("Optional: server address on your network") {
+                        TextField("http://192.168.1.20:32400", text: $manual)
+                            .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    }
                     Section("Choose a server") {
                         ForEach(servers) { s in Button(s.name) { run { try await plex.connect(s); libraries = try await plex.libraries() } } }
                         Button("Refresh") { run { servers = try await plex.servers() } }

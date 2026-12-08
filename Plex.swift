@@ -18,7 +18,7 @@ private struct Sections: Decodable {
     var Directory: [Section]?
 }
 struct Server: Decodable, Identifiable {
-    struct Link: Decodable { let uri: String; let local, relay: Bool }
+    struct Link: Decodable { let uri: String; let local, relay: Bool; var address: String?; var port: Int? }
     let name, provides, clientIdentifier: String
     var accessToken: String?
     var connections: [Link]
@@ -88,10 +88,16 @@ struct Library: Identifiable, Hashable { let id, title: String }
     }
     func connect(_ s: Server) async throws {
         let t = s.accessToken ?? accountToken ?? ""
-        let rank = { (l: Server.Link) in l.relay ? 2 : l.local ? 0 : 1 }
-        for link in s.connections.sorted(by: { rank($0) < rank($1) }) {
-            guard let u = URL(string: link.uri),
-                  (try? await data(url(u, "/library/sections", token: t), timeout: 5)) != nil else { continue }
+        let local = s.connections.filter { $0.local && !$0.relay }
+        // Typed address, then local HTTPS, local HTTP (for routers that block plex.direct), remote, relay.
+        var tries = [UserDefaults.standard.string(forKey: "manual")].compactMap { $0 }
+        tries += local.map(\.uri)
+        tries += local.compactMap { l in l.address.map { "http://\($0):\(l.port ?? 32400)" } }
+        tries += s.connections.filter { !$0.local && !$0.relay }.map(\.uri)
+        tries += s.connections.filter(\.relay).map(\.uri)
+        for address in tries {
+            guard let u = URL(string: address),
+                  (try? await data(url(u, "/library/sections", token: t), timeout: 6)) != nil else { continue }
             base = u; token = t
             UserDefaults.standard.set(s.id, forKey: "server")
             UserDefaults.standard.set(u, forKey: "base")
@@ -126,7 +132,7 @@ struct Library: Identifiable, Hashable { let id, title: String }
         Task { _ = try? await data(u) }
     }
     func signOut() {
-        ["account", "base", "token", "library"].forEach { UserDefaults.standard.removeObject(forKey: $0) }
+        ["account", "base", "token", "library", "manual"].forEach { UserDefaults.standard.removeObject(forKey: $0) }
         accountToken = nil; base = nil; library = nil; token = ""
     }
 }
