@@ -165,7 +165,7 @@ struct LibraryView: View {
             let raw: [Item]
             do { raw = try await plex.books() }
             catch { try await plex.reconnect(); raw = try await plex.books() }
-            (books, series) = Series.build(raw, paths: (try? await plex.paths()) ?? [:])
+            (books, series) = Series.build(plex.renamed(raw), paths: (try? await plex.paths()) ?? [:])
             plex.known = Dictionary(books.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             error = nil
         } catch { self.error = "Can’t reach your server. Downloaded books still play." }

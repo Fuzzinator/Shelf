@@ -39,6 +39,7 @@ struct Server: Decodable, Identifiable {
     var id: String { clientIdentifier }
 }
 struct Library: Identifiable, Hashable { let id, title: String }
+struct TitleError: LocalizedError { var errorDescription: String? }
 struct PlexError: LocalizedError {
     let status: Int
     var errorDescription: String? { "Plex returned error \(status)." }
@@ -148,6 +149,39 @@ struct PlexError: LocalizedError {
         q["id"] = id
         _ = try await data(url(base!, "/library/sections/\(library!)/all", q, token: token), method: "PUT")
     }
+    // Titles Plex wouldn't accept are remembered on this phone instead.
+    func renamed(_ books: [Item]) -> [Item] {
+        let local = UserDefaults.standard.dictionary(forKey: "titles") as? [String: String] ?? [:]
+        return books.map { var b = $0; b.title = local[b.id] ?? b.title; return b }
+    }
+    private func keepLocally(_ id: String, _ title: String?) {
+        var local = UserDefaults.standard.dictionary(forKey: "titles") as? [String: String] ?? [:]
+        local[id] = title
+        UserDefaults.standard.set(local, forKey: "titles")
+    }
+    private func rename(_ id: String, _ title: String) async throws {
+        let all = try await books()
+        let author = all.first { $0.id == id }?.parentTitle
+        // Plex merges two albums by one artist when they get the same name, so never allow that.
+        if all.contains(where: { $0.id != id && $0.parentTitle == author && $0.title.caseInsensitiveCompare(title) == .orderedSame }) {
+            keepLocally(id, title)
+            throw TitleError(errorDescription: "kept in Shelf only: another book by this author has that name and Plex would merge them")
+        }
+        var status = "unchanged"
+        for attempt in 0..<3 {
+            do {
+                switch attempt {
+                case 0: try await edit(id, ["title.value": title, "title.locked": "1"])
+                case 1: try await edit(id, ["title.value": title])
+                default: _ = try await data(url(base!, "/library/metadata/\(id)", ["title": title], token: token), method: "PUT")
+                }
+                // Read it back, because an accepted request doesn't guarantee a change.
+                if try await details(Item(ratingKey: id, title: ""))?.title == title { keepLocally(id, nil); return }
+            } catch { status = error.localizedDescription }
+        }
+        keepLocally(id, title)
+        throw TitleError(errorDescription: "kept in Shelf only. \(status)")
+    }
     // Each field is sent on its own, so one rejected field can't block the rest.
     func save(_ r: AudibleBook, to id: String) async throws -> String? {
         var failed: [String] = []
@@ -157,7 +191,8 @@ struct PlexError: LocalizedError {
             catch { failed.append("\(name) (\((error as? PlexError).map { String($0.status) } ?? error.localizedDescription))") }
         }
         let summary = r.publisher_summary?.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
-        let texts = [("title", "title", r.title), ("summary", "summary", summary.map { String($0.prefix(2500)) }),
+        if let title = r.title { await attempt("title") { try await rename(id, title) } }
+        let texts = [("summary", "summary", summary.map { String($0.prefix(2500)) }),
                      ("publisher", "studio", r.publisher_name), ("release date", "originallyAvailableAt", r.release_date)]
         for (name, field, value) in texts {
             guard let value, !value.isEmpty else { continue }
