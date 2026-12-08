@@ -22,6 +22,12 @@ struct BrowseView: View {
     @State private var inspecting: Item?
     @State private var pick: Pick?
     @State private var matching: Item?
+    @State private var renaming: Node?
+    @State private var newName = ""
+    @State private var deleting: String?
+    private var collectionID: String? {
+        path.hasPrefix("/library/collections/") ? path.split(separator: "/").dropFirst(2).first.map(String.init) : nil
+    }
 
     var body: some View {
         List {
@@ -29,7 +35,7 @@ struct BrowseView: View {
             ForEach(nodes) { n in
                 if n.type == "album", let book = n.ratingKey.flatMap({ plex.known[$0] }) ?? n.item {
                     NavigationLink { BookView(book: book) } label: { row(book, book.title, n.parentTitle) }
-                        .modifier(BookActions(book: book))
+                        .modifier(BookActions(book: book, collection: collectionID))
                 } else if n.type == "track" {
                     HStack {
                         Button { play(n) } label: { Label(n.fileName, systemImage: "play.circle").frame(maxWidth: .infinity, alignment: .leading) }
@@ -49,6 +55,11 @@ struct BrowseView: View {
                         else { Label(n.title, systemImage: "folder") }
                     }
                     .contextMenu {
+                        if n.type == "collection", let id = n.ratingKey {
+                            Button("Play collection", systemImage: "play.fill") { playCollection(n) }
+                            Button("Rename", systemImage: "pencil") { newName = n.title; renaming = n }
+                            Button("Delete collection", systemImage: "trash", role: .destructive) { deleting = id }
+                        }
                         if n.ratingKey == nil {
                             Button("Create collection from folder", systemImage: "square.stack.badge.plus") { gather(n) }
                         }
@@ -57,6 +68,15 @@ struct BrowseView: View {
             }
         }
         .listStyle(.plain).navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+        .alert("Rename collection", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { c in
+            TextField("Name", text: $newName)
+            Button("Save") { change { try await plex.renameCollection(c.ratingKey ?? "", to: newName) } }
+            Button("Cancel", role: .cancel) {}
+        }
+        .alert("Delete this collection?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { id in
+            Button("Delete", role: .destructive) { change { try await plex.deleteCollection(id) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in Text("Your books and files are not deleted.") }
         .sheet(item: $pick) { CollectionSheet(ids: $0.ids, suggested: $0.name) }
         .sheet(item: $matching) { MatchSheet(book: $0) }
         .sheet(item: $inspecting) { InfoView(track: $0) }
@@ -90,6 +110,25 @@ struct BrowseView: View {
                 if ids.isEmpty { player.notice = "No books found in that folder." }
                 else { pick = Pick(ids: ids, name: folder.title) }
             } catch { player.notice = "Couldn’t read that folder." }
+        }
+    }
+    private func change(_ work: @escaping () async throws -> Void) {
+        Task {
+            do { try await work(); plex.revision += 1 }
+            catch { player.notice = "Couldn’t change the collection. \(error.localizedDescription)" }
+        }
+    }
+    // Starts at the first book in progress (or the first book), then carries on in order.
+    private func playCollection(_ c: Node) {
+        Task {
+            do {
+                let books = try await plex.browse(c.key).filter { $0.type == "album" }
+                    .compactMap { n in n.ratingKey.flatMap { plex.known[$0] } ?? n.item }
+                guard !books.isEmpty else { player.notice = "No books in this collection."; return }
+                let start = books.firstIndex { player.marks[$0.id] != nil } ?? 0
+                player.play(books[start], tracks: try await plex.tracks(books[start]), plex: plex)
+                player.queue = Array(books.dropFirst(start + 1))
+            } catch { player.notice = "Couldn’t play that collection." }
         }
     }
     // Plays the files in this folder in order, starting with the one tapped.

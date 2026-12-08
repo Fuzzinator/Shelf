@@ -14,6 +14,10 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     var speed = Prefs.d.float(forKey: "speed")
     var notice: String?
     private var paused = false
+    var queue: [Item] = []
+    private var target: Double?   // latest requested position
+    private var seeking = false
+    private var generation = 0
     var sleepAt: Date?
     var marks: [String: Bookmark] = (UserDefaults.standard.data(forKey: "marks"))
         .flatMap { try? JSONDecoder().decode([String: Bookmark].self, from: $0) } ?? [:]
@@ -39,6 +43,15 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.finished() }
         }
+        // Pause for phone calls and unplugged headphones.
+        NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+            guard note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue else { return }
+            MainActor.assumeIsolated { if self?.playing == true { self?.pause() } }
+        }
+        NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+            guard note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
+            MainActor.assumeIsolated { if self?.playing == true { self?.pause() } }
+        }
         let c = MPRemoteCommandCenter.shared()
         c.playCommand.addTarget { [weak self] _ in MainActor.assumeIsolated { self?.resume() }; return .success }
         c.pauseCommand.addTarget { [weak self] _ in MainActor.assumeIsolated { self?.pause() }; return .success }
@@ -56,6 +69,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     func play(_ b: Item, tracks t: [Item], plex p: Plex, at i: Int? = nil) {
         guard !t.isEmpty else { return }
         if book != nil { save() }
+        queue = []
         plex = p; book = b; tracks = t; artwork = nil
         let mark = marks[b.id]
         load(min(i ?? mark?.track ?? 0, t.count - 1), at: i == nil ? mark?.seconds ?? 0 : 0)
@@ -88,11 +102,12 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         let item = AVPlayerItem(url: source)
         item.audioTimePitchAlgorithm = .timeDomain
         av.replaceCurrentItem(with: item)
+        generation += 1; seeking = false
         seek(seconds)
         if playing { av.rate = speed }
     }
     func resume() {
-        if av.currentItem == nil { load(index, at: time) }
+        if av.currentItem == nil || av.currentItem?.status == .failed { load(index, at: time) }   // recover a broken stream
         guard av.currentItem != nil else { return }
         if paused { seek(max(time - Double(Prefs.d.integer(forKey: "rewind")), 0)); paused = false }
         try? AVAudioSession.sharedInstance().setActive(true)
@@ -101,18 +116,32 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     func pause() { av.pause(); playing = false; paused = true; save(); report("paused"); nowPlaying() }
     func toggle() { playing ? pause() : resume() }
     func skip(_ s: Double) { seek(min(max(time + s, 0), max(length - 1, 0))) }
+    // Only one seek runs at a time; rapid scrubbing just moves the target.
     func seek(_ s: Double) {
-        time = s
-        av.seek(to: CMTime(seconds: s, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        time = s; target = s
+        if !seeking { chase() }
         nowPlaying()
+    }
+    private func chase() {
+        guard let s = target, av.currentItem != nil else { return }
+        seeking = true
+        let started = generation
+        let slack = CMTime(seconds: 0.5, preferredTimescale: 600)
+        av.seek(to: CMTime(seconds: s, preferredTimescale: 600), toleranceBefore: slack, toleranceAfter: slack) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.generation == started else { return }
+                if self.target != s { self.chase() }
+                else { self.seeking = false; if self.playing { self.av.rate = self.speed } }
+            }
+        }
     }
     func setSpeed(_ s: Float) { speed = s; Prefs.d.set(s, forKey: "speed"); if playing { av.rate = s }; nowPlaying() }
     func stop() { if book != nil { pause() }; av.replaceCurrentItem(with: nil); book = nil }
 
     private func tick(_ s: Double) {
-        guard playing, s.isFinite else { return }
+        guard playing, !seeking, s.isFinite else { return }
+        if av.currentItem?.status == .failed { pause(); notice = "Playback stopped. Press play to retry."; return }
         time = s
-        playing = av.timeControlStatus != .paused   // follows calls and unplugged headphones
         ticks += 1
         if ticks % 20 == 0 { save(); report("playing") }
         if let end = sleepAt, Date() >= end { sleepAt = nil; pause() }
@@ -121,7 +150,16 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         report("stopped")
         if Prefs.d.bool(forKey: "syncProgress"), tracks.indices.contains(index) { plex?.scrobble(tracks[index]) }
         if index + 1 < tracks.count { load(index + 1); save() }
-        else if let book { playing = false; marks[book.id] = nil; persist() }
+        else if let book {
+            playing = false; marks[book.id] = nil; persist()
+            guard let next = queue.first, let plex else { return }
+            let rest = Array(queue.dropFirst())
+            Task {
+                guard let t = try? await plex.tracks(next) else { return }
+                play(next, tracks: t, plex: plex)
+                queue = rest
+            }
+        }
     }
     private func report(_ state: String) {
         if Prefs.d.bool(forKey: "syncProgress"), tracks.indices.contains(index) { plex?.report(tracks[index], state: state, seconds: time) }

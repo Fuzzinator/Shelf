@@ -9,35 +9,40 @@ func searchName(_ tracks: [Item]) -> String {
     return parts.dropLast().last ?? ""
 }
 
-// The press-and-hold menu for a book, used everywhere a book appears.
-struct BookActions: ViewModifier {
+// The same book menu for press-and-hold and the ⋯ button.
+struct BookMenu: View {
     @Environment(Plex.self) private var plex
     @Environment(Player.self) private var player
     @Environment(Downloads.self) private var downloads
     let book: Item
     var recent = false
-    @State private var sheet: String?
+    var collection: String?
+    @Binding var sheet: String?
 
-    func body(content: Content) -> some View {
-        content
-            .contextMenu {
-                Button("Resume", systemImage: "play.fill") { run { player.play(book, tracks: $0, plex: plex) } }
-                Button("Start from beginning", systemImage: "backward.end") { run { player.play(book, tracks: $0, plex: plex, at: 0) } }
-                Button("Download", systemImage: "arrow.down.circle") { run { downloads.start(book, tracks: $0, plex: plex) } }
-                if book.folder == nil {
-                    Button("Add to collection", systemImage: "square.stack") { sheet = "collection" }
-                    Button("Match with Audible", systemImage: "magnifyingglass") { sheet = "match" }
-                    Button("Book info", systemImage: "info.circle") { sheet = "info" }
+    var body: some View {
+        Button("Resume", systemImage: "play.fill") { run { player.play(book, tracks: $0, plex: plex) } }
+        Button("Start from beginning", systemImage: "backward.end") { run { player.play(book, tracks: $0, plex: plex, at: 0) } }
+        if downloads.saved[book.id] == nil {
+            Button("Download", systemImage: "arrow.down.circle") { run { downloads.start(book, tracks: $0, plex: plex) } }
+        } else {
+            Button("Remove download", systemImage: "trash") { downloads.remove(book.id) }
+        }
+        if book.folder == nil {
+            Button("Add to collection", systemImage: "square.stack") { sheet = "collection" }
+            Button("Match with Audible", systemImage: "magnifyingglass") { sheet = "match" }
+            Button("Book info", systemImage: "info.circle") { sheet = "info" }
+        }
+        Button("Mark as listened", systemImage: "checkmark.circle") { mark(true) }
+        Button("Mark as unlistened", systemImage: "circle") { mark(false) }
+        if let collection {
+            Button("Remove from this collection", systemImage: "minus.circle", role: .destructive) {
+                Task {
+                    do { try await plex.remove(book.id, fromCollection: collection); plex.revision += 1 }
+                    catch { player.notice = "Couldn’t remove it. \(error.localizedDescription)" }
                 }
-                Button("Mark as listened", systemImage: "checkmark.circle") { mark(true) }
-                Button("Mark as unlistened", systemImage: "circle") { mark(false) }
-                if recent { Button("Remove from Continue listening", systemImage: "xmark", role: .destructive) { player.dismiss(book.id) } }
             }
-            .sheet(isPresented: Binding(get: { sheet != nil }, set: { if !$0 { sheet = nil } })) {
-                if sheet == "collection" { CollectionSheet(ids: [book.id], suggested: "") }
-                else if sheet == "match" { MatchSheet(book: book) }
-                else { BookInfoView(book: book) }
-            }
+        }
+        if recent { Button("Remove from Continue listening", systemImage: "xmark", role: .destructive) { player.dismiss(book.id) } }
     }
     private func run(_ work: @escaping ([Item]) async throws -> Void) {
         Task {
@@ -54,6 +59,30 @@ struct BookActions: ViewModifier {
             for t in tracks { try await plex.setPlayed(played, track: t) }
             player.dismiss(book.id)
         }
+    }
+}
+
+struct BookSheets: ViewModifier {
+    let book: Item
+    @Binding var sheet: String?
+    func body(content: Content) -> some View {
+        content.sheet(isPresented: Binding(get: { sheet != nil }, set: { if !$0 { sheet = nil } })) {
+            if sheet == "collection" { CollectionSheet(ids: [book.id], suggested: "") }
+            else if sheet == "match" { MatchSheet(book: book) }
+            else { BookInfoView(book: book) }
+        }
+    }
+}
+
+struct BookActions: ViewModifier {
+    let book: Item
+    var recent = false
+    var collection: String?
+    @State private var sheet: String?
+    func body(content: Content) -> some View {
+        content
+            .contextMenu { BookMenu(book: book, recent: recent, collection: collection, sheet: $sheet) }
+            .modifier(BookSheets(book: book, sheet: $sheet))
     }
 }
 
@@ -91,7 +120,7 @@ struct BookInfoView: View {
                 row("Files", tracks.isEmpty ? nil : "\(tracks.count)")
                 row("Length", tracks.isEmpty ? nil : clock(Double(tracks.reduce(0) { $0 + ($1.duration ?? 0) }) / 1000))
                 row("Location", tracks.first?.Media?.first?.Part.first?.file)
-                row("Summary", info?.summary)
+                if let s = info?.summary, !s.isEmpty { Text(rich(s)) }
                 MatchSection(bookID: book.id, fileName: searchName(tracks))
             }
             .navigationTitle("Book info").navigationBarTitleDisplayMode(.inline)
@@ -116,13 +145,27 @@ struct BookInfoView: View {
 struct SuggestedView: View {
     @Environment(Plex.self) private var plex
     @State private var pick: Pick?
+    @State private var inspecting: Item?
+    @State private var made: [Set<String>]?
+
     var body: some View {
+        // Hide a suggestion once any collection holds all of its books.
+        let open = plex.suggestions.filter { s in !(made ?? []).contains { Set(s.books.map(\.id)).isSubset(of: $0) } }
         List {
-            if plex.suggestions.isEmpty { Text("No suggestions yet.").foregroundStyle(.secondary) }
-            ForEach(plex.suggestions) { s in
+            if made == nil { ProgressView() }
+            else if open.isEmpty { Text("No suggestions left.").foregroundStyle(.secondary) }
+            ForEach(made == nil ? [] : open) { s in
                 Section("\(s.name) · \(s.author)") {
                     ForEach(s.books) { e in
-                        Text("\(e.number). \((plex.known[e.id] ?? e.book).title)").modifier(BookActions(book: plex.known[e.id] ?? e.book))
+                        let book = plex.known[e.id] ?? e.book
+                        HStack(spacing: 12) {
+                            Cover(book: book).frame(width: 52)
+                            Text("\(e.number). \(book.title)")
+                            Spacer()
+                            Button { inspecting = book } label: { Image(systemName: "info.circle") }
+                                .buttonStyle(.borderless).accessibilityLabel("Book info")
+                        }
+                        .modifier(BookActions(book: book))
                     }
                     Button("Create collection") { pick = Pick(ids: s.books.map(\.id), name: s.name) }
                 }
@@ -130,5 +173,14 @@ struct SuggestedView: View {
         }
         .navigationTitle("Suggested collections")
         .sheet(item: $pick) { CollectionSheet(ids: $0.ids, suggested: $0.name) }
+        .sheet(item: $inspecting) { BookInfoView(book: $0) }
+        .task(id: plex.revision) {
+            var sets: [Set<String>] = []
+            for c in (try? await plex.browse("/library/sections/\(plex.library ?? "")/collections")) ?? [] {
+                let items = (try? await plex.browse(c.key)) ?? []
+                sets.append(Set(items.compactMap(\.ratingKey)))
+            }
+            made = sets
+        }
     }
 }

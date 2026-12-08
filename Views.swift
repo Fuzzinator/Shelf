@@ -83,7 +83,6 @@ struct LibraryView: View {
     @State private var offlineOnly = false
     @State private var books: [Item] = []
     @State private var series: [Series] = []
-    @State private var inspecting: Item?
     @State private var search = ""
     @State private var sort = "Title"
     @State private var error: String?
@@ -133,7 +132,6 @@ struct LibraryView: View {
             .navigationDestination(for: Item.self) { BookView(book: $0) }
             .searchable(text: $search, prompt: "Title or author")
             .refreshable { await load() }
-            .sheet(item: $inspecting) { BookInfoView(book: $0) }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     NavigationLink { SettingsView() } label: { Image(systemName: "gearshape") }.accessibilityLabel("Settings")
@@ -164,14 +162,6 @@ struct LibraryView: View {
     private func tile(_ b: Item, progress: Double? = nil, recent: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             NavigationLink(value: b) { Cover(book: b) }
-                .overlay(alignment: .bottomTrailing) {
-                    if b.folder == nil {
-                        Button { inspecting = b } label: {
-                            Image(systemName: "info.circle.fill").font(.title3).symbolRenderingMode(.palette)
-                                .foregroundStyle(.white, .black.opacity(0.6)).padding(8)
-                        }.accessibilityLabel("Book info")
-                    }
-                }
             NavigationLink(value: b) {
                 VStack(alignment: .leading, spacing: 6) {
                     if let progress { ProgressView(value: progress) }
@@ -189,7 +179,7 @@ struct LibraryView: View {
             let raw: [Item]
             do { raw = try await plex.books() }
             catch { try await plex.reconnect(); raw = try await plex.books() }
-            (books, series) = Series.applyManual(Series.build(plex.renamed(raw), paths: (try? await plex.paths()) ?? [:]))
+            (books, series) = Series.build(plex.renamed(raw), paths: (try? await plex.paths()) ?? [:])
             plex.suggestions = series
             plex.known = Dictionary(books.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             error = nil
@@ -226,13 +216,13 @@ struct MiniPlayer: ViewModifier {
 }
 
 struct BookView: View {
+    @State private var inspecting: Item?
     @Environment(Plex.self) private var plex
     @Environment(Player.self) private var player
     @Environment(Downloads.self) private var downloads
     let book: Item
     @State private var tracks: [Item] = []
     @State private var info: Item?
-    @State private var inspecting: Item?
     @State private var error: String?
 
     private var current: Item { plex.known[book.id] ?? book }
@@ -263,7 +253,7 @@ struct BookView: View {
                         .buttonStyle(.borderless).disabled(tracks.isEmpty)
                     if let e = downloads.error { Text(e).foregroundStyle(.red) }
                 }
-                if let s = info?.summary ?? current.summary, !s.isEmpty { Text(s).font(.system(.callout, design: .serif)).lineSpacing(3).multilineTextAlignment(.leading) }
+                if let s = info?.summary ?? current.summary, !s.isEmpty { Text(rich(s)).font(.system(.callout, design: .serif)).lineSpacing(3).multilineTextAlignment(.leading) }
                 if let error { Text(error).foregroundStyle(.red) }
             }
             .multilineTextAlignment(.center).frame(maxWidth: .infinity).listRowSeparator(.hidden)
@@ -282,17 +272,10 @@ struct BookView: View {
         }
         .listStyle(.plain).navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if book.folder == nil {
-                Menu {
-                    Button("Add to collection", systemImage: "square.stack") { sheet = "collection" }
-                    Button("Set series", systemImage: "list.number") { sheet = "series" }
-                } label: { Image(systemName: "ellipsis.circle") }.accessibilityLabel("More")
-            }
+            Menu { BookMenu(book: current, sheet: $sheet) }
+            label: { Image(systemName: "ellipsis.circle") }.accessibilityLabel("More")
         }
-        .sheet(isPresented: Binding(get: { sheet != nil }, set: { if !$0 { sheet = nil } })) {
-            if sheet == "series" { SeriesSheet(book: current, names: plex.suggestions.map(\.name)) }
-            else { CollectionSheet(ids: [current.id], suggested: "") }
-        }
+        .modifier(BookSheets(book: current, sheet: $sheet))
         .sheet(item: $inspecting) { InfoView(track: $0) }
         .task(id: plex.revision) {
             if book.folder == nil {

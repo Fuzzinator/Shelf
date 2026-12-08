@@ -288,6 +288,16 @@ struct PlexError: LocalizedError {
     func add(_ books: [String], toCollection id: String) async throws {
         _ = try await data(url(base!, "/library/collections/\(id)/items", ["uri": itemURI(books.joined(separator: ","))], token: token), method: "PUT")
     }
+    func remove(_ book: String, fromCollection id: String) async throws {
+        _ = try await data(url(base!, "/library/collections/\(id)/items/\(book)", token: token), method: "DELETE")
+    }
+    func renameCollection(_ id: String, to name: String) async throws {
+        _ = try await data(url(base!, "/library/sections/\(library!)/all",
+            ["type": "18", "id": id, "title.value": name, "title.locked": "1"], token: token), method: "PUT")
+    }
+    func deleteCollection(_ id: String) async throws {
+        _ = try await data(url(base!, "/library/collections/\(id)", token: token), method: "DELETE")
+    }
     func changeServer() {
         ["base", "token", "library", "server", "manual"].forEach { UserDefaults.standard.removeObject(forKey: $0) }
         base = nil; library = nil; token = ""
