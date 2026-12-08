@@ -1,0 +1,132 @@
+import SwiftUI
+
+struct Item: Codable, Identifiable, Hashable {
+    let ratingKey: String
+    let title: String
+    var parentTitle, thumb, summary: String?
+    var duration, addedAt, year: Int?
+    var Media: [Medium]?
+    var id: String { ratingKey }
+    var author: String { parentTitle ?? "Unknown author" }
+    struct Medium: Codable, Hashable { let Part: [FilePart] }
+    struct FilePart: Codable, Hashable { let key: String }
+}
+private struct Box<T: Decodable>: Decodable { let MediaContainer: T }
+private struct Items: Decodable { var Metadata: [Item]? }
+private struct Sections: Decodable {
+    struct Section: Decodable { let key, title, type: String }
+    var Directory: [Section]?
+}
+struct Server: Decodable, Identifiable {
+    struct Link: Decodable { let uri: String; let local, relay: Bool }
+    let name, provides, clientIdentifier: String
+    var accessToken: String?
+    var connections: [Link]
+    var id: String { clientIdentifier }
+}
+struct Library: Identifiable, Hashable { let id, title: String }
+
+@MainActor @Observable final class Plex {
+    var accountToken = UserDefaults.standard.string(forKey: "account")
+    var base = UserDefaults.standard.url(forKey: "base")
+    var token = UserDefaults.standard.string(forKey: "token") ?? ""
+    var library = UserDefaults.standard.string(forKey: "library")
+    let clientID: String = {
+        if let id = UserDefaults.standard.string(forKey: "client") { return id }
+        let id = UUID().uuidString
+        UserDefaults.standard.set(id, forKey: "client")
+        return id
+    }()
+    // Tokens are kept in UserDefaults for simplicity; use Keychain before sharing the app.
+
+    func url(_ root: URL, _ path: String, _ query: [String: String] = [:], token t: String? = nil) -> URL {
+        var c = URLComponents(url: root, resolvingAgainstBaseURL: false)!
+        c.path = path
+        var q = query
+        q["X-Plex-Token"] = t
+        c.queryItems = q.map { URLQueryItem(name: $0.key, value: $0.value) }
+        return c.url!
+    }
+    func media(_ path: String) -> URL { url(base!, path, token: token) }
+    func art(_ item: Item) -> URL? {
+        guard let base, let thumb = item.thumb else { return nil }
+        return url(base, "/photo/:/transcode", ["url": thumb, "width": "600", "height": "600", "minSize": "1"], token: token)
+    }
+    private func data(_ u: URL, method: String = "GET", timeout: Double = 30) async throws -> Data {
+        var r = URLRequest(url: u, timeoutInterval: timeout)
+        r.httpMethod = method
+        r.setValue("application/json", forHTTPHeaderField: "Accept")
+        r.setValue(clientID, forHTTPHeaderField: "X-Plex-Client-Identifier")
+        r.setValue("Shelf", forHTTPHeaderField: "X-Plex-Product")
+        let (d, res) = try await URLSession.shared.data(for: r)
+        guard let h = res as? HTTPURLResponse, 200..<300 ~= h.statusCode else { throw URLError(.badServerResponse) }
+        return d
+    }
+    private func get<T: Decodable>(_ u: URL) async throws -> T {
+        try JSONDecoder().decode(T.self, from: try await data(u))
+    }
+    private let tv = URL(string: "https://plex.tv")!
+
+    func signIn(open: (URL) -> Void) async throws {
+        struct Pin: Decodable { let id: Int; let code: String; var authToken: String? }
+        let pin = try JSONDecoder().decode(Pin.self, from: try await data(url(tv, "/api/v2/pins", ["strong": "true"]), method: "POST"))
+        open(URL(string: "https://app.plex.tv/auth#?clientID=\(clientID)&code=\(pin.code)&context%5Bdevice%5D%5Bproduct%5D=Shelf")!)
+        for _ in 0..<150 {
+            try await Task.sleep(for: .seconds(2))
+            let p: Pin? = try? await get(url(tv, "/api/v2/pins/\(pin.id)"))
+            if let t = p?.authToken {
+                accountToken = t
+                UserDefaults.standard.set(t, forKey: "account")
+                return
+            }
+        }
+        throw URLError(.timedOut)
+    }
+    func servers() async throws -> [Server] {
+        let all: [Server] = try await get(url(tv, "/api/v2/resources", ["includeHttps": "1", "includeRelay": "1"], token: accountToken))
+        return all.filter { $0.provides.contains("server") }
+    }
+    func connect(_ s: Server) async throws {
+        let t = s.accessToken ?? accountToken ?? ""
+        let rank = { (l: Server.Link) in l.relay ? 2 : l.local ? 0 : 1 }
+        for link in s.connections.sorted(by: { rank($0) < rank($1) }) {
+            guard let u = URL(string: link.uri),
+                  (try? await data(url(u, "/library/sections", token: t), timeout: 5)) != nil else { continue }
+            base = u; token = t
+            UserDefaults.standard.set(s.id, forKey: "server")
+            UserDefaults.standard.set(u, forKey: "base")
+            UserDefaults.standard.set(t, forKey: "token")
+            return
+        }
+        throw URLError(.cannotConnectToHost)
+    }
+    // The server's address differs at home and away, so look it up again when a request fails.
+    func reconnect() async throws {
+        let id = UserDefaults.standard.string(forKey: "server")
+        guard let s = try await servers().first(where: { $0.id == id }) else { throw URLError(.cannotFindHost) }
+        try await connect(s)
+    }
+    func libraries() async throws -> [Library] {
+        let b: Box<Sections> = try await get(url(base!, "/library/sections", token: token))
+        return (b.MediaContainer.Directory ?? []).filter { $0.type == "artist" }.map { Library(id: $0.key, title: $0.title) }
+    }
+    func choose(_ l: Library) { library = l.id; UserDefaults.standard.set(l.id, forKey: "library") }
+    func books() async throws -> [Item] {
+        let b: Box<Items> = try await get(url(base!, "/library/sections/\(library!)/all", ["type": "9"], token: token))
+        return b.MediaContainer.Metadata ?? []
+    }
+    func tracks(_ book: Item) async throws -> [Item] {
+        let b: Box<Items> = try await get(url(base!, "/library/metadata/\(book.id)/children", token: token))
+        return b.MediaContainer.Metadata ?? []
+    }
+    func report(_ track: Item, state: String, seconds: Double) {
+        guard let base else { return }
+        let u = url(base, "/:/timeline", ["ratingKey": track.id, "key": "/library/metadata/\(track.id)", "state": state,
+                    "time": "\(Int(seconds * 1000))", "duration": "\(track.duration ?? 0)"], token: token)
+        Task { _ = try? await data(u) }
+    }
+    func signOut() {
+        ["account", "base", "token", "library"].forEach { UserDefaults.standard.removeObject(forKey: $0) }
+        accountToken = nil; base = nil; library = nil; token = ""
+    }
+}
