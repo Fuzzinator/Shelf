@@ -148,26 +148,36 @@ struct PlexError: LocalizedError {
         q["id"] = id
         _ = try await data(url(base!, "/library/sections/\(library!)/all", q, token: token), method: "PUT")
     }
+    // Each field is sent on its own, so one rejected field can't block the rest.
     func save(_ r: AudibleBook, to id: String) async throws -> String? {
-        var q: [String: String] = [:]
-        func set(_ field: String, _ value: String?) {
-            guard let value, !value.isEmpty else { return }
-            q[field + ".value"] = value
-            q[field + ".locked"] = "1"
+        var failed: [String] = []
+        var saved: [String] = []
+        func attempt(_ name: String, _ work: () async throws -> Void) async {
+            do { try await work(); saved.append(name) }
+            catch { failed.append("\(name) (\((error as? PlexError).map { String($0.status) } ?? error.localizedDescription))") }
         }
-        set("title", r.title)
-        set("summary", r.publisher_summary?.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression).prefix(2500).description)
-        set("studio", r.publisher_name)
-        set("originallyAvailableAt", r.release_date)
-        for (i, n) in (r.narrators ?? []).enumerated() { q["style[\(i)].tag.tag"] = n.name; q["style.locked"] = "1" }
-        if let s = r.series?.first { q["mood[0].tag.tag"] = "Series: \(s.title)"; q["mood.locked"] = "1" }
-        do { try await edit(id, q) }
-        catch { return "Details not saved. \(error.localizedDescription)" }
+        let summary = r.publisher_summary?.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
+        let texts = [("title", "title", r.title), ("summary", "summary", summary.map { String($0.prefix(2500)) }),
+                     ("publisher", "studio", r.publisher_name), ("release date", "originallyAvailableAt", r.release_date)]
+        for (name, field, value) in texts {
+            guard let value, !value.isEmpty else { continue }
+            await attempt(name) { try await edit(id, [field + ".value": value, field + ".locked": "1"]) }
+        }
+        if let narrators = r.narrators, !narrators.isEmpty {
+            var q = ["style.locked": "1"]
+            for (i, n) in narrators.enumerated() { q["style[\(i)].tag.tag"] = n.name }
+            await attempt("narrator") { try await edit(id, q) }
+        }
+        if let run = r.series?.first {
+            await attempt("series") { try await edit(id, ["mood[0].tag.tag": "Series: \(run.title)", "mood.locked": "1"]) }
+        }
         if let cover = r.product_images?["500"] {
-            do { _ = try await data(url(base!, "/library/metadata/\(id)/posters", ["url": cover], token: token), method: "POST") }
-            catch { return "Details saved, but the cover failed. \(error.localizedDescription)" }
+            await attempt("cover") {
+                _ = try await data(url(base!, "/library/metadata/\(id)/posters", ["url": cover], token: token), method: "POST")
+            }
         }
-        return nil
+        if failed.isEmpty { return nil }
+        return "Saved: \(saved.isEmpty ? "nothing" : saved.joined(separator: ", ")). Failed: \(failed.joined(separator: ", "))."
     }
     func unlock(_ id: String) async throws {
         let fields = ["title", "summary", "studio", "originallyAvailableAt", "style", "mood", "thumb"]
