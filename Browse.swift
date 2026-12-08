@@ -8,7 +8,7 @@ struct Node: Decodable, Identifiable {
     var Media: [Item.Medium]?
     var id: String { key }
     var item: Item? {
-        ratingKey.map { Item(ratingKey: $0, title: title, parentTitle: parentTitle, thumb: thumb, duration: duration, Media: Media) }
+        ratingKey.map { Item(ratingKey: $0, title: type == "album" ? Series.split(title).title : title, parentTitle: parentTitle, thumb: thumb, duration: duration, Media: Media) }
     }
     var fileName: String { Media?.first?.Part.first?.file.map { ($0 as NSString).lastPathComponent } ?? title }
 }
@@ -25,7 +25,7 @@ struct BrowseView: View {
             if let status { Text(status).foregroundStyle(.secondary) }
             ForEach(nodes) { n in
                 if n.type == "album", let book = n.item {
-                    NavigationLink { BookView(book: book) } label: { row(book, n.title, n.parentTitle) }
+                    NavigationLink { BookView(book: book) } label: { row(book, book.title, n.parentTitle) }
                 } else if n.type == "track" {
                     Button { play(n) } label: { Label(n.fileName, systemImage: "play.circle") }
                 } else {

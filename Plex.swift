@@ -2,7 +2,7 @@ import SwiftUI
 
 struct Item: Codable, Identifiable, Hashable {
     let ratingKey: String
-    let title: String
+    var title: String
     var parentTitle, thumb, summary: String?
     var duration, addedAt, year: Int?
     var Media: [Medium]?
@@ -132,6 +132,16 @@ struct Library: Identifiable, Hashable { let id, title: String }
     func books() async throws -> [Item] {
         let b: Box<Items> = try await get(url(base!, "/library/sections/\(library!)/all", ["type": "9"], token: token))
         return b.MediaContainer.Metadata ?? []
+    }
+    // One file path per book, used to work out series folders.
+    func paths() async throws -> [String: String] {
+        struct Track: Decodable { var parentRatingKey: String?; var Media: [Item.Medium]? }
+        struct Tracks: Decodable { var Metadata: [Track]? }
+        let b: Box<Tracks> = try await get(url(base!, "/library/sections/\(library!)/all", ["type": "10"], token: token))
+        return Dictionary((b.MediaContainer.Metadata ?? []).compactMap { t -> (String, String)? in
+            guard let id = t.parentRatingKey, let file = t.Media?.first?.Part.first?.file else { return nil }
+            return (id, file)
+        }, uniquingKeysWith: { a, _ in a })
     }
     func browse(_ path: String) async throws -> [Node] {
         struct Nodes: Decodable { var Metadata: [Node]? }

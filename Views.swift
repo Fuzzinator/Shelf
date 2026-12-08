@@ -80,6 +80,7 @@ struct LibraryView: View {
     @Environment(Downloads.self) private var downloads
     @State private var offlineOnly = false
     @State private var books: [Item] = []
+    @State private var series: [Series] = []
     @State private var search = ""
     @State private var sort = "Title"
     @State private var error: String?
@@ -117,10 +118,12 @@ struct LibraryView: View {
                     }
                     if search.isEmpty, let lib = plex.library {
                         HStack {
+                            NavigationLink { SeriesList(series: series) }
+                            label: { Text("Series").frame(maxWidth: .infinity) }
                             NavigationLink { BrowseView(title: "Collections", path: "/library/sections/\(lib)/collections") }
-                            label: { Label("Collections", systemImage: "square.stack").frame(maxWidth: .infinity) }
+                            label: { Text("Collections").frame(maxWidth: .infinity) }
                             NavigationLink { BrowseView(title: "Folders", path: "/library/sections/\(lib)/folder") }
-                            label: { Label("Folders", systemImage: "folder").frame(maxWidth: .infinity) }
+                            label: { Text("Folders").frame(maxWidth: .infinity) }
                         }.buttonStyle(.bordered).controlSize(.large)
                     }
                     if loading { ProgressView().frame(maxWidth: .infinity) }
@@ -175,6 +178,7 @@ struct LibraryView: View {
         do {
             do { books = try await plex.books() }
             catch { try await plex.reconnect(); books = try await plex.books() }
+            (books, series) = Series.build(books, paths: (try? await plex.paths()) ?? [:])
             error = nil
         } catch { self.error = "Can’t reach your server. Downloaded books still play." }
         loading = false
