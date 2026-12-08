@@ -4,12 +4,14 @@ import SwiftUI
     @State private var plex = Plex()
     @State private var player = Player()
     @State private var downloads = Downloads()
+    @AppStorage("theme") private var theme = "system"
     var body: some Scene {
         WindowGroup {
             Group {
                 if plex.base != nil && plex.library != nil { LibraryView() } else { SetupView() }
             }
             .environment(plex).environment(player).environment(downloads)
+            .preferredColorScheme(theme == "light" ? .light : theme == "dark" ? .dark : nil)
             .tint(Color(red: 0.48, green: 0.36, blue: 0.78))
         }
     }
@@ -104,13 +106,23 @@ struct LibraryView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
-                    let recent = player.marks.values.sorted { $0.date > $1.date }
+                    let recent = player.marks.values
+                        .filter { books.isEmpty || plex.known[$0.book.id] != nil || $0.book.folder != nil }
+                        .sorted { $0.date > $1.date }
                     if search.isEmpty && !recent.isEmpty {
                         Text("Continue listening").font(.system(.title2, design: .serif, weight: .semibold))
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(alignment: .top, spacing: 16) {
                                 ForEach(recent, id: \.book.id) { m in
-                                    tile(books.first { $0.id == m.book.id } ?? m.book, progress: m.progress).frame(width: 160)
+                                    let b = books.first { $0.id == m.book.id } ?? m.book
+                                    tile(b, progress: m.progress).frame(width: 160)
+                                        .contextMenu {
+                                            Button("Resume", systemImage: "play.fill") { start(b) }
+                                            Button("Start from beginning", systemImage: "backward.end") { start(b, at: 0) }
+                                            Button("Mark as listened", systemImage: "checkmark.circle") { mark(b, played: true) }
+                                            Button("Mark as unlistened", systemImage: "circle") { mark(b, played: false) }
+                                            Button("Remove from Continue listening", systemImage: "xmark", role: .destructive) { player.dismiss(b.id) }
+                                        }
                                 }
                             }.padding(.bottom, 8)
                         }
@@ -131,7 +143,6 @@ struct LibraryView: View {
                 Menu {
                     Toggle("Downloaded only", isOn: $offlineOnly)
                     Picker("Sort by", selection: $sort) { ForEach(["Title", "Author", "Recently added"], id: \.self) { Text($0) } }
-                    Button("Sign out", role: .destructive) { player.stop(); downloads.removeAll(); player.marks = [:]; UserDefaults.standard.removeObject(forKey: "marks"); plex.signOut() }
                 } label: { Image(systemName: "line.3.horizontal.decrease.circle") }
             }
             .task { await load() }
@@ -142,13 +153,38 @@ struct LibraryView: View {
             .modifier(MiniPlayer())
             .tabItem { Label("Series", systemImage: "list.number") }
         NavigationStack { BrowseView(title: "Collections", path: "/library/sections/\(plex.library ?? "")/collections") }
+            .id(plex.library)
             .modifier(MiniPlayer())
             .tabItem { Label("Collections", systemImage: "square.stack") }
         NavigationStack { BrowseView(title: "Folders", path: "/library/sections/\(plex.library ?? "")/folder") }
+            .id(plex.library)
             .modifier(MiniPlayer())
             .tabItem { Label("Folders", systemImage: "folder") }
+        NavigationStack { SettingsView() }
+            .modifier(MiniPlayer())
+            .tabItem { Label("Settings", systemImage: "gearshape") }
         }
+        .alert(player.notice ?? "", isPresented: Binding(get: { player.notice != nil }, set: { if !$0 { player.notice = nil } })) {}
         .onChange(of: plex.revision) { Task { await load() } }
+    }
+    private func tracks(_ b: Item) async throws -> [Item] {
+        if let local = downloads.saved[b.id] { return local.tracks }
+        return try await plex.tracks(b)
+    }
+    private func start(_ b: Item, at index: Int? = nil) {
+        Task {
+            do { player.play(b, tracks: try await tracks(b), plex: plex, at: index) }
+            catch { player.notice = "Couldn’t load this book." }
+        }
+    }
+    private func mark(_ b: Item, played: Bool) {
+        Task {
+            do {
+                if player.book?.id == b.id { player.stop() }
+                for t in try await tracks(b) { try await plex.setPlayed(played, track: t) }
+                player.dismiss(b.id)
+            } catch { player.notice = "Couldn’t update Plex. Check your connection." }
+        }
     }
     private func tile(_ b: Item, progress: Double? = nil) -> some View {
         NavigationLink(value: b) {
@@ -166,7 +202,8 @@ struct LibraryView: View {
             let raw: [Item]
             do { raw = try await plex.books() }
             catch { try await plex.reconnect(); raw = try await plex.books() }
-            (books, series) = Series.build(plex.renamed(raw), paths: (try? await plex.paths()) ?? [:])
+            (books, series) = Series.applyManual(Series.build(plex.renamed(raw), paths: (try? await plex.paths()) ?? [:]))
+            plex.seriesNames = series.map(\.name)
             plex.known = Dictionary(books.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             error = nil
             player.update(plex.known)
@@ -212,6 +249,7 @@ struct BookView: View {
     @State private var error: String?
 
     private var current: Item { plex.known[book.id] ?? book }
+    @State private var sheet: String?
 
     var body: some View {
         List {
@@ -256,6 +294,18 @@ struct BookView: View {
             }
         }
         .listStyle(.plain).navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if book.folder == nil {
+                Menu {
+                    Button("Add to collection", systemImage: "square.stack") { sheet = "collection" }
+                    Button("Set series", systemImage: "list.number") { sheet = "series" }
+                } label: { Image(systemName: "ellipsis.circle") }.accessibilityLabel("More")
+            }
+        }
+        .sheet(isPresented: Binding(get: { sheet != nil }, set: { if !$0 { sheet = nil } })) {
+            if sheet == "series" { SeriesSheet(book: current, names: plex.seriesNames) }
+            else { CollectionSheet(book: current) }
+        }
         .sheet(item: $inspecting) { InfoView(track: $0) }
         .task(id: plex.revision) {
             if book.folder == nil {
@@ -273,6 +323,8 @@ struct NowPlayingView: View {
     @Environment(Plex.self) private var plex
     @Environment(Player.self) private var player
     @State private var drag: Double?
+    @AppStorage("skipBack") private var back = 15
+    @AppStorage("skipForward") private var forward = 30
 
     var body: some View {
         if let book = player.book, player.tracks.indices.contains(player.index) {
@@ -293,9 +345,9 @@ struct NowPlayingView: View {
                 }
                 HStack(spacing: 28) {
                     control("backward.end.fill", "Previous chapter") { player.load(player.index - 1) }
-                    control("gobackward.15", "Back 15 seconds") { player.skip(-15) }
+                    control("gobackward.\(back)", "Back \(back) seconds") { player.skip(-Double(back)) }
                     control(player.playing ? "pause.circle.fill" : "play.circle.fill", "Play or pause", size: 68) { player.toggle() }
-                    control("goforward.30", "Forward 30 seconds") { player.skip(30) }
+                    control("goforward.\(forward)", "Forward \(forward) seconds") { player.skip(Double(forward)) }
                     control("forward.end.fill", "Next chapter") { player.load(player.index + 1) }
                 }
                 HStack {

@@ -19,6 +19,8 @@ extension Player {
         let latest = tracks.indices.filter { tracks[$0].lastViewedAt != nil }
             .max { tracks[$0].lastViewedAt! < tracks[$1].lastViewedAt! }
         guard let i = latest, let stamp = tracks[i].lastViewedAt else { return mark != nil }
+        let hidden = Prefs.d.dictionary(forKey: "hidden")?[book.id] as? Double ?? 0
+        if Double(stamp) < hidden + 120 { return mark != nil }
         let date = Date(timeIntervalSince1970: Double(stamp))
         // A minute of slack covers clock differences and the app's own reports.
         if let mark, date < mark.date.addingTimeInterval(60) { return mark.date > date.addingTimeInterval(60) }
@@ -41,7 +43,16 @@ extension Player {
     }
 
     // Brings in recent listening from other devices and sends up anything heard offline.
+    func dismiss(_ id: String) {
+        if book?.id == id { stop() }
+        marks[id] = nil; persist()
+        var hidden = Prefs.d.dictionary(forKey: "hidden") ?? [:]
+        hidden[id] = Date().timeIntervalSince1970
+        Prefs.d.set(hidden, forKey: "hidden")
+    }
+
     func sync(_ plex: Plex, books: [Item]) async {
+        guard Prefs.d.bool(forKey: "syncProgress") else { return }
         let recent = (try? await plex.recentlyPlayed()) ?? []
         let local = marks.values.filter { $0.book.folder == nil }.map(\.book.id)
         for id in Set(recent).union(local) {

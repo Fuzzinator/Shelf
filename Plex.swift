@@ -219,6 +219,7 @@ struct PlexError: LocalizedError {
         let fields = ["title", "summary", "studio", "originallyAvailableAt", "style", "mood", "thumb"]
         try await edit(id, Dictionary(uniqueKeysWithValues: fields.map { ($0 + ".locked", "0") }))
     }
+    var seriesNames: [String] = []
     var revision = 0   // bumped after an edit so screens reload
     var known: [String: Item] = [:]   // books with their cleaned titles
     func info(_ id: String) async throws -> FileInfo? {
@@ -275,6 +276,33 @@ struct PlexError: LocalizedError {
         guard let base else { return }
         let u = url(base, "/:/scrobble", ["key": track.id, "identifier": "com.plexapp.plugins.library"], token: token)
         Task { _ = try? await data(u) }
+    }
+    private func itemURI(_ id: String) -> String {
+        let server = UserDefaults.standard.string(forKey: "server") ?? ""
+        return "server://\(server)/com.plexapp.plugins.library/library/metadata/\(id)"
+    }
+    func createCollection(_ name: String, book: String) async throws {
+        _ = try await data(url(base!, "/library/collections",
+            ["type": "9", "title": name, "smart": "0", "sectionId": library!, "uri": itemURI(book)], token: token), method: "POST")
+    }
+    func add(_ book: String, toCollection id: String) async throws {
+        _ = try await data(url(base!, "/library/collections/\(id)/items", ["uri": itemURI(book)], token: token), method: "PUT")
+    }
+    func changeServer() {
+        ["base", "token", "library", "server", "manual"].forEach { UserDefaults.standard.removeObject(forKey: $0) }
+        base = nil; library = nil; token = ""
+    }
+    // Asks the server to convert a track to a smaller stream.
+    func transcode(_ track: Item, kbps: Int) -> URL {
+        url(base!, "/music/:/transcode/universal/start.m3u8", [
+            "path": "/library/metadata/\(track.id)", "protocol": "hls", "directPlay": "0", "directStream": "0",
+            "musicBitrate": "\(kbps)", "session": UUID().uuidString, "X-Plex-Client-Identifier": clientID, "X-Plex-Platform": "iOS",
+            "X-Plex-Client-Profile-Extra": "add-transcode-target(type=musicProfile&context=streaming&protocol=hls&container=mpegts&audioCodec=aac)"
+        ], token: token)
+    }
+    func setPlayed(_ played: Bool, track: Item) async throws {
+        _ = try await data(url(base!, played ? "/:/scrobble" : "/:/unscrobble",
+                               ["key": track.id, "identifier": "com.plexapp.plugins.library"], token: token))
     }
     func signOut() {
         ["account", "base", "token", "library", "manual"].forEach { UserDefaults.standard.removeObject(forKey: $0) }

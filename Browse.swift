@@ -42,7 +42,7 @@ struct BrowseView: View {
         }
         .listStyle(.plain).navigationTitle(title).navigationBarTitleDisplayMode(.inline)
         .sheet(item: $inspecting) { InfoView(track: $0) }
-        .task {
+        .task(id: plex.revision) {
             do { nodes = try await plex.browse(path); status = nodes.isEmpty ? "Nothing here yet." : nil }
             catch { status = "Couldn’t load this. Go back and try again." }
         }

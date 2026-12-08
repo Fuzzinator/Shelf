@@ -44,14 +44,16 @@ struct SavedBook: Codable { let book: Item; let tracks: [Item] }
                 saved[book.id] = SavedBook(book: book, tracks: tracks)
                 persist()
             } catch {
-                if !Task.isCancelled { self.error = "Download stopped. Tap Download to continue." }
+                if !Task.isCancelled { self.error = "Download stopped. Tap Download to continue. Mobile data downloads can be allowed in Settings." }
             }
             progress[book.id] = nil; jobs[book.id] = nil
             if jobs.isEmpty { UIApplication.shared.isIdleTimerDisabled = false }
         }
     }
     private func fetch(_ from: URL, to: URL) async throws {
-        let (temp, response) = try await URLSession.shared.download(from: from)
+        var request = URLRequest(url: from)
+        request.allowsExpensiveNetworkAccess = Prefs.d.bool(forKey: "cellDownloads")
+        let (temp, response) = try await URLSession.shared.download(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
         try Task.checkCancellation()
         try? FileManager.default.removeItem(at: to)
