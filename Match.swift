@@ -11,6 +11,7 @@ struct Candidate: Decodable, Identifiable {
 struct MatchSection: View {
     @Environment(Plex.self) private var plex
     let bookID: String
+    let fileName: String
     @State private var book: Item?
     @State private var confirming = false
     @State private var message: String?
@@ -23,7 +24,7 @@ struct MatchSection: View {
         Section("Book match") {
             if let book {
                 Text(matched ? "Matched: \(book.title)" : "Not matched")
-                NavigationLink(matched ? "Fix Match" : "Match") { MatchSearch(book: book) { await load() } }
+                NavigationLink(matched ? "Fix Match" : "Match") { MatchSearch(book: book, fileName: fileName) { await load() } }
                 if matched { Button("Unmatch", role: .destructive) { confirming = true } }
             }
             if let message { Text(message).foregroundStyle(.secondary) }
@@ -47,6 +48,7 @@ struct MatchSearch: View {
     @Environment(Plex.self) private var plex
     @Environment(\.dismiss) private var dismiss
     let book: Item
+    let fileName: String
     let done: () async -> Void
     @State private var title = ""
     @State private var author = ""
@@ -56,8 +58,16 @@ struct MatchSearch: View {
 
     var body: some View {
         List {
-            TextField("Title", text: $title)
-            TextField("Author", text: $author)
+            Section("Search for") {
+                HStack {
+                    TextField("Title", text: $title, axis: .vertical).textFieldStyle(.roundedBorder)
+                    Button { title = "" } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.borderless).accessibilityLabel("Clear")
+                }
+            }
+            Section("Author (optional)") {
+                TextField("Author", text: $author).textFieldStyle(.roundedBorder)
+            }
             Button("Search") { search() }.disabled(title.isEmpty)
             if let status { Text(status).foregroundStyle(.secondary) }
             ForEach(results) { r in
@@ -72,7 +82,11 @@ struct MatchSearch: View {
         }
         .navigationTitle("Find match")
         .onAppear {
-            if title.isEmpty { title = Series.split(book.title).title; author = book.parentTitle ?? "" }
+            if title.isEmpty {
+                title = (fileName as NSString).deletingPathExtension
+                if title.isEmpty { title = book.title }
+                author = book.parentTitle ?? ""
+            }
         }
         .alert("Save this match to Plex?", isPresented: Binding(get: { picked != nil }, set: { if !$0 { picked = nil } }), presenting: picked) { r in
             Button("Save") { apply(r) }
