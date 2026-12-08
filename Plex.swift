@@ -219,7 +219,7 @@ struct PlexError: LocalizedError {
         let fields = ["title", "summary", "studio", "originallyAvailableAt", "style", "mood", "thumb"]
         try await edit(id, Dictionary(uniqueKeysWithValues: fields.map { ($0 + ".locked", "0") }))
     }
-    var seriesNames: [String] = []
+    var suggestions: [Series] = []
     var revision = 0   // bumped after an edit so screens reload
     var known: [String: Item] = [:]   // books with their cleaned titles
     func info(_ id: String) async throws -> FileInfo? {
@@ -281,12 +281,12 @@ struct PlexError: LocalizedError {
         let server = UserDefaults.standard.string(forKey: "server") ?? ""
         return "server://\(server)/com.plexapp.plugins.library/library/metadata/\(id)"
     }
-    func createCollection(_ name: String, book: String) async throws {
+    func createCollection(_ name: String, books: [String]) async throws {
         _ = try await data(url(base!, "/library/collections",
-            ["type": "9", "title": name, "smart": "0", "sectionId": library!, "uri": itemURI(book)], token: token), method: "POST")
+            ["type": "9", "title": name, "smart": "0", "sectionId": library!, "uri": itemURI(books.joined(separator: ","))], token: token), method: "POST")
     }
-    func add(_ book: String, toCollection id: String) async throws {
-        _ = try await data(url(base!, "/library/collections/\(id)/items", ["uri": itemURI(book)], token: token), method: "PUT")
+    func add(_ books: [String], toCollection id: String) async throws {
+        _ = try await data(url(base!, "/library/collections/\(id)/items", ["uri": itemURI(books.joined(separator: ","))], token: token), method: "PUT")
     }
     func changeServer() {
         ["base", "token", "library", "server", "manual"].forEach { UserDefaults.standard.removeObject(forKey: $0) }

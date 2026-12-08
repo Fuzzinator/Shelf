@@ -97,7 +97,7 @@ struct MatchSearch: View {
         .navigationTitle("Find match")
         .onAppear {
             if title.isEmpty {
-                title = (fileName as NSString).deletingPathExtension
+                title = fileName
                 if title.isEmpty { title = book.title }
                 author = book.parentTitle ?? ""
             }

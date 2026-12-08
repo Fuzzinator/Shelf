@@ -99,32 +99,3 @@ struct Series: Identifiable {
     }
 }
 
-struct SeriesList: View {
-    @Environment(Plex.self) private var plex
-    let series: [Series]
-    var body: some View {
-        List {
-            if series.isEmpty { Text("No numbered series found.").foregroundStyle(.secondary) }
-            ForEach(series) { s in
-                NavigationLink {
-                    List(s.books) { e in
-                        NavigationLink { BookView(book: plex.known[e.id] ?? e.book) } label: {
-                            HStack(spacing: 12) {
-                                Cover(book: plex.known[e.id] ?? e.book).frame(width: 56)
-                                VStack(alignment: .leading) {
-                                    Text((plex.known[e.id] ?? e.book).title).font(.system(.body, design: .serif, weight: .semibold))
-                                    Text("Book \(e.number)").font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                    }.listStyle(.plain).navigationTitle(s.name)
-                } label: {
-                    VStack(alignment: .leading) {
-                        Text(s.name).font(.system(.body, design: .serif, weight: .semibold))
-                        Text("\(s.author) · \(s.books.count) books").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-            }
-        }.listStyle(.plain).navigationTitle("Series")
-    }
-}

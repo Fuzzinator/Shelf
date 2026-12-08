@@ -83,6 +83,7 @@ struct LibraryView: View {
     @State private var offlineOnly = false
     @State private var books: [Item] = []
     @State private var series: [Series] = []
+    @State private var inspecting: Item?
     @State private var search = ""
     @State private var sort = "Title"
     @State private var error: String?
@@ -115,14 +116,7 @@ struct LibraryView: View {
                             HStack(alignment: .top, spacing: 16) {
                                 ForEach(recent, id: \.book.id) { m in
                                     let b = books.first { $0.id == m.book.id } ?? m.book
-                                    tile(b, progress: m.progress).frame(width: 160)
-                                        .contextMenu {
-                                            Button("Resume", systemImage: "play.fill") { start(b) }
-                                            Button("Start from beginning", systemImage: "backward.end") { start(b, at: 0) }
-                                            Button("Mark as listened", systemImage: "checkmark.circle") { mark(b, played: true) }
-                                            Button("Mark as unlistened", systemImage: "circle") { mark(b, played: false) }
-                                            Button("Remove from Continue listening", systemImage: "xmark", role: .destructive) { player.dismiss(b.id) }
-                                        }
+                                    tile(b, progress: m.progress, recent: true).frame(width: 160)
                                 }
                             }.padding(.bottom, 8)
                         }
@@ -139,19 +133,22 @@ struct LibraryView: View {
             .navigationDestination(for: Item.self) { BookView(book: $0) }
             .searchable(text: $search, prompt: "Title or author")
             .refreshable { await load() }
+            .sheet(item: $inspecting) { BookInfoView(book: $0) }
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    NavigationLink { SettingsView() } label: { Image(systemName: "gearshape") }.accessibilityLabel("Settings")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Toggle("Downloaded only", isOn: $offlineOnly)
                     Picker("Sort by", selection: $sort) { ForEach(["Title", "Author", "Recently added"], id: \.self) { Text($0) } }
                 } label: { Image(systemName: "line.3.horizontal.decrease.circle") }
+                }
             }
             .task { await load() }
         }
         .modifier(MiniPlayer())
         .tabItem { Label("Library", systemImage: "books.vertical") }
-        NavigationStack { SeriesList(series: series) }
-            .modifier(MiniPlayer())
-            .tabItem { Label("Series", systemImage: "list.number") }
         NavigationStack { BrowseView(title: "Collections", path: "/library/sections/\(plex.library ?? "")/collections") }
             .id(plex.library)
             .modifier(MiniPlayer())
@@ -160,42 +157,32 @@ struct LibraryView: View {
             .id(plex.library)
             .modifier(MiniPlayer())
             .tabItem { Label("Folders", systemImage: "folder") }
-        NavigationStack { SettingsView() }
-            .modifier(MiniPlayer())
-            .tabItem { Label("Settings", systemImage: "gearshape") }
         }
         .alert(player.notice ?? "", isPresented: Binding(get: { player.notice != nil }, set: { if !$0 { player.notice = nil } })) {}
         .onChange(of: plex.revision) { Task { await load() } }
     }
-    private func tracks(_ b: Item) async throws -> [Item] {
-        if let local = downloads.saved[b.id] { return local.tracks }
-        return try await plex.tracks(b)
-    }
-    private func start(_ b: Item, at index: Int? = nil) {
-        Task {
-            do { player.play(b, tracks: try await tracks(b), plex: plex, at: index) }
-            catch { player.notice = "Couldn’t load this book." }
+    private func tile(_ b: Item, progress: Double? = nil, recent: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            NavigationLink(value: b) { Cover(book: b) }
+                .overlay(alignment: .bottomTrailing) {
+                    if b.folder == nil {
+                        Button { inspecting = b } label: {
+                            Image(systemName: "info.circle.fill").font(.title3).symbolRenderingMode(.palette)
+                                .foregroundStyle(.white, .black.opacity(0.6)).padding(8)
+                        }.accessibilityLabel("Book info")
+                    }
+                }
+            NavigationLink(value: b) {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let progress { ProgressView(value: progress) }
+                    Text(b.title).font(.system(.subheadline, design: .serif, weight: .semibold)).lineLimit(2)
+                    Text(b.author).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    if let place = b.place { Text(place).font(.caption2).foregroundStyle(.secondary).lineLimit(2) }
+                }.multilineTextAlignment(.leading)
+            }
         }
-    }
-    private func mark(_ b: Item, played: Bool) {
-        Task {
-            do {
-                if player.book?.id == b.id { player.stop() }
-                for t in try await tracks(b) { try await plex.setPlayed(played, track: t) }
-                player.dismiss(b.id)
-            } catch { player.notice = "Couldn’t update Plex. Check your connection." }
-        }
-    }
-    private func tile(_ b: Item, progress: Double? = nil) -> some View {
-        NavigationLink(value: b) {
-            VStack(alignment: .leading, spacing: 6) {
-                Cover(book: b)
-                if let progress { ProgressView(value: progress) }
-                Text(b.title).font(.system(.subheadline, design: .serif, weight: .semibold)).lineLimit(2)
-                Text(b.author).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                if let place = b.place { Text(place).font(.caption2).foregroundStyle(.secondary).lineLimit(2) }
-            }.multilineTextAlignment(.leading)
-        }.buttonStyle(.plain)
+        .buttonStyle(.plain)
+        .modifier(BookActions(book: b, recent: recent))
     }
     private func load() async {
         do {
@@ -203,7 +190,7 @@ struct LibraryView: View {
             do { raw = try await plex.books() }
             catch { try await plex.reconnect(); raw = try await plex.books() }
             (books, series) = Series.applyManual(Series.build(plex.renamed(raw), paths: (try? await plex.paths()) ?? [:]))
-            plex.seriesNames = series.map(\.name)
+            plex.suggestions = series
             plex.known = Dictionary(books.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             error = nil
             player.update(plex.known)
@@ -303,8 +290,8 @@ struct BookView: View {
             }
         }
         .sheet(isPresented: Binding(get: { sheet != nil }, set: { if !$0 { sheet = nil } })) {
-            if sheet == "series" { SeriesSheet(book: current, names: plex.seriesNames) }
-            else { CollectionSheet(book: current) }
+            if sheet == "series" { SeriesSheet(book: current, names: plex.suggestions.map(\.name)) }
+            else { CollectionSheet(ids: [current.id], suggested: "") }
         }
         .sheet(item: $inspecting) { InfoView(track: $0) }
         .task(id: plex.revision) {

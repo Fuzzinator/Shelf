@@ -26,7 +26,8 @@ extension Series {
 struct CollectionSheet: View {
     @Environment(Plex.self) private var plex
     @Environment(\.dismiss) private var dismiss
-    let book: Item
+    let ids: [String]
+    let suggested: String
     @State private var existing: [Node] = []
     @State private var name = ""
     @State private var error: String?
@@ -36,17 +37,18 @@ struct CollectionSheet: View {
             Form {
                 Section("New collection") {
                     TextField("Name", text: $name)
-                    Button("Create and add") { save { try await plex.createCollection(name, book: book.id) } }
+                    Button("Create and add") { save { try await plex.createCollection(name, books: ids) } }
                         .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
                 Section("Add to existing") {
                     ForEach(existing) { c in
-                        Button(c.title) { save { try await plex.add(book.id, toCollection: c.ratingKey ?? "") } }
+                        Button(c.title) { save { try await plex.add(ids, toCollection: c.ratingKey ?? "") } }
                     }
                 }
                 if let error { Text(error).foregroundStyle(.red) }
             }
-            .navigationTitle("Collections")
+            .navigationTitle("\(ids.count) book\(ids.count == 1 ? "" : "s")")
+            .onAppear { if name.isEmpty { name = suggested } }
             .toolbar { Button("Cancel") { dismiss() } }
             .task { existing = (try? await plex.browse("/library/sections/\(plex.library ?? "")/collections")) ?? [] }
         }

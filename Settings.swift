@@ -51,6 +51,7 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            Section { NavigationLink("Suggested collections") { SuggestedView() } }
             Section("Appearance") {
                 Picker("Theme", selection: $theme) {
                     Text("Match system").tag("system"); Text("Light").tag("light"); Text("Dark").tag("dark")
