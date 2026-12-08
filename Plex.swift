@@ -9,6 +9,7 @@ struct Item: Codable, Identifiable, Hashable {
     var studio: String?
     var Style, Mood: [Tag]?
     var folder: String?
+    var place: String?
     struct Tag: Codable, Hashable { let tag: String }
     // Audiobook agents store narrators as styles and series as "Series: …" moods.
     var narrators: String { (Style ?? []).map(\.tag).joined(separator: ", ") }
@@ -133,15 +134,22 @@ struct Library: Identifiable, Hashable { let id, title: String }
         let b: Box<Items> = try await get(url(base!, "/library/sections/\(library!)/all", ["type": "9"], token: token))
         return b.MediaContainer.Metadata ?? []
     }
+    var known: [String: Item] = [:]   // books with their cleaned titles
+    func info(_ id: String) async throws -> FileInfo? {
+        struct Files: Decodable { var Metadata: [FileInfo]? }
+        let b: Box<Files> = try await get(url(base!, "/library/metadata/\(id)", token: token))
+        return b.MediaContainer.Metadata?.first
+    }
     // One file path per book, used to work out series folders.
-    func paths() async throws -> [String: String] {
-        struct Track: Decodable { var parentRatingKey: String?; var Media: [Item.Medium]? }
+    func paths() async throws -> [String: [(file: String, title: String)]] {
+        struct Track: Decodable { let title: String; var parentRatingKey: String?; var Media: [Item.Medium]? }
         struct Tracks: Decodable { var Metadata: [Track]? }
         let b: Box<Tracks> = try await get(url(base!, "/library/sections/\(library!)/all", ["type": "10"], token: token))
-        return Dictionary((b.MediaContainer.Metadata ?? []).compactMap { t -> (String, String)? in
-            guard let id = t.parentRatingKey, let file = t.Media?.first?.Part.first?.file else { return nil }
-            return (id, file)
-        }, uniquingKeysWith: { a, _ in a })
+        var found: [String: [(file: String, title: String)]] = [:]
+        for t in b.MediaContainer.Metadata ?? [] {
+            if let id = t.parentRatingKey, let file = t.Media?.first?.Part.first?.file { found[id, default: []].append((file, t.title)) }
+        }
+        return found
     }
     func browse(_ path: String) async throws -> [Node] {
         struct Nodes: Decodable { var Metadata: [Node]? }

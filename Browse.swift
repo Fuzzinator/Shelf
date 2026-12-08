@@ -19,15 +19,19 @@ struct BrowseView: View {
     let title, path: String
     @State private var nodes: [Node] = []
     @State private var status: String? = "Loading…"
+    @State private var inspecting: Item?
 
     var body: some View {
         List {
             if let status { Text(status).foregroundStyle(.secondary) }
             ForEach(nodes) { n in
-                if n.type == "album", let book = n.item {
+                if n.type == "album", let book = n.ratingKey.flatMap({ plex.known[$0] }) ?? n.item {
                     NavigationLink { BookView(book: book) } label: { row(book, book.title, n.parentTitle) }
                 } else if n.type == "track" {
-                    Button { play(n) } label: { Label(n.fileName, systemImage: "play.circle") }
+                    HStack {
+                        Button { play(n) } label: { Label(n.fileName, systemImage: "play.circle").frame(maxWidth: .infinity, alignment: .leading) }
+                        Button { inspecting = n.item } label: { Image(systemName: "info.circle") }.accessibilityLabel("File info")
+                    }.buttonStyle(.borderless)
                 } else {
                     NavigationLink { BrowseView(title: n.title, path: n.key) } label: {
                         if let item = n.item { row(item, n.title, nil) }
@@ -37,6 +41,7 @@ struct BrowseView: View {
             }
         }
         .listStyle(.plain).navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $inspecting) { InfoView(track: $0) }
         .task {
             do { nodes = try await plex.browse(path); status = nodes.isEmpty ? "Nothing here yet." : nil }
             catch { status = "Couldn’t load this. Go back and try again." }

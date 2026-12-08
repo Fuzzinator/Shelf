@@ -84,7 +84,6 @@ struct LibraryView: View {
     @State private var search = ""
     @State private var sort = "Title"
     @State private var error: String?
-    @State private var showPlayer = false
     @State private var loading = true
 
     private var shown: [Item] {
@@ -101,6 +100,7 @@ struct LibraryView: View {
     }
 
     var body: some View {
+        TabView {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
@@ -115,16 +115,6 @@ struct LibraryView: View {
                             }.padding(.bottom, 8)
                         }
                         Text("All books").font(.system(.title2, design: .serif, weight: .semibold))
-                    }
-                    if search.isEmpty, let lib = plex.library {
-                        HStack {
-                            NavigationLink { SeriesList(series: series) }
-                            label: { Text("Series").frame(maxWidth: .infinity) }
-                            NavigationLink { BrowseView(title: "Collections", path: "/library/sections/\(lib)/collections") }
-                            label: { Text("Collections").frame(maxWidth: .infinity) }
-                            NavigationLink { BrowseView(title: "Folders", path: "/library/sections/\(lib)/folder") }
-                            label: { Text("Folders").frame(maxWidth: .infinity) }
-                        }.buttonStyle(.bordered).controlSize(.large)
                     }
                     if loading { ProgressView().frame(maxWidth: .infinity) }
                     if let error { Text(error); Button("Try again") { Task { await load() } } }
@@ -146,7 +136,48 @@ struct LibraryView: View {
             }
             .task { await load() }
         }
-        .safeAreaInset(edge: .bottom) {
+        .modifier(MiniPlayer())
+        .tabItem { Label("Library", systemImage: "books.vertical") }
+        NavigationStack { SeriesList(series: series) }
+            .modifier(MiniPlayer())
+            .tabItem { Label("Series", systemImage: "list.number") }
+        NavigationStack { BrowseView(title: "Collections", path: "/library/sections/\(plex.library ?? "")/collections") }
+            .modifier(MiniPlayer())
+            .tabItem { Label("Collections", systemImage: "square.stack") }
+        NavigationStack { BrowseView(title: "Folders", path: "/library/sections/\(plex.library ?? "")/folder") }
+            .modifier(MiniPlayer())
+            .tabItem { Label("Folders", systemImage: "folder") }
+        }
+    }
+    private func tile(_ b: Item, progress: Double? = nil) -> some View {
+        NavigationLink(value: b) {
+            VStack(alignment: .leading, spacing: 6) {
+                Cover(book: b)
+                if let progress { ProgressView(value: progress) }
+                Text(b.title).font(.system(.subheadline, design: .serif, weight: .semibold)).lineLimit(2)
+                Text(b.author).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                if let place = b.place { Text(place).font(.caption2).foregroundStyle(.secondary).lineLimit(2) }
+            }.multilineTextAlignment(.leading)
+        }.buttonStyle(.plain)
+    }
+    private func load() async {
+        do {
+            let raw: [Item]
+            do { raw = try await plex.books() }
+            catch { try await plex.reconnect(); raw = try await plex.books() }
+            (books, series) = Series.build(raw, paths: (try? await plex.paths()) ?? [:])
+            plex.known = Dictionary(books.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            error = nil
+        } catch { self.error = "Can’t reach your server. Downloaded books still play." }
+        loading = false
+    }
+}
+
+struct MiniPlayer: ViewModifier {
+    @Environment(Player.self) private var player
+    @State private var showPlayer = false
+    func body(content: Content) -> some View {
+        content.safeAreaInset(edge: .bottom) {
             if let book = player.book {
                 HStack(spacing: 12) {
                     Cover(book: book).frame(width: 48)
@@ -164,25 +195,6 @@ struct LibraryView: View {
         }
         .sheet(isPresented: $showPlayer) { NowPlayingView().presentationDragIndicator(.visible) }
     }
-    private func tile(_ b: Item, progress: Double? = nil) -> some View {
-        NavigationLink(value: b) {
-            VStack(alignment: .leading, spacing: 6) {
-                Cover(book: b)
-                if let progress { ProgressView(value: progress) }
-                Text(b.title).font(.system(.subheadline, design: .serif, weight: .semibold)).lineLimit(2)
-                Text(b.author).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }.multilineTextAlignment(.leading)
-        }.buttonStyle(.plain)
-    }
-    private func load() async {
-        do {
-            do { books = try await plex.books() }
-            catch { try await plex.reconnect(); books = try await plex.books() }
-            (books, series) = Series.build(books, paths: (try? await plex.paths()) ?? [:])
-            error = nil
-        } catch { self.error = "Can’t reach your server. Downloaded books still play." }
-        loading = false
-    }
 }
 
 struct BookView: View {
@@ -192,6 +204,7 @@ struct BookView: View {
     let book: Item
     @State private var tracks: [Item] = []
     @State private var info: Item?
+    @State private var inspecting: Item?
     @State private var error: String?
 
     var body: some View {
@@ -200,6 +213,7 @@ struct BookView: View {
                 Cover(book: book).frame(maxWidth: 240)
                 Text(book.title).font(.system(.title, design: .serif, weight: .bold))
                 Text(book.author).foregroundStyle(.secondary)
+                if let place = book.place { Text(place).font(.subheadline) }
                 if let info {
                     if !info.series.isEmpty { Text(info.series).font(.subheadline) }
                     if !info.narrators.isEmpty { Text("Narrated by \(info.narrators)").font(.subheadline) }
@@ -223,6 +237,7 @@ struct BookView: View {
             }
             .multilineTextAlignment(.center).frame(maxWidth: .infinity).listRowSeparator(.hidden)
             ForEach(Array(tracks.enumerated()), id: \.element.id) { i, t in
+                HStack {
                 Button { player.play(book, tracks: tracks, plex: plex, at: i) } label: {
                     HStack {
                         Text(book.folder == nil ? t.label(i + 1) : t.title).foregroundStyle(player.book?.id == book.id && player.index == i ? Color.accentColor : .primary)
@@ -230,9 +245,12 @@ struct BookView: View {
                         Text(clock(Double(t.duration ?? 0) / 1000)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     }
                 }
+                    Button { inspecting = t } label: { Image(systemName: "info.circle") }.accessibilityLabel("File info")
+                }.buttonStyle(.borderless)
             }
         }
         .listStyle(.plain).navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $inspecting) { InfoView(track: $0) }
         .task {
             if book.folder == nil { Task { info = try? await plex.details(book) } }
             if let local = downloads.saved[book.id] { tracks = local.tracks; return }
