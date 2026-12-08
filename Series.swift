@@ -100,6 +100,7 @@ struct Series: Identifiable {
 }
 
 struct SeriesList: View {
+    @Environment(Plex.self) private var plex
     let series: [Series]
     var body: some View {
         List {
@@ -107,11 +108,11 @@ struct SeriesList: View {
             ForEach(series) { s in
                 NavigationLink {
                     List(s.books) { e in
-                        NavigationLink { BookView(book: e.book) } label: {
+                        NavigationLink { BookView(book: plex.known[e.id] ?? e.book) } label: {
                             HStack(spacing: 12) {
-                                Cover(book: e.book).frame(width: 56)
+                                Cover(book: plex.known[e.id] ?? e.book).frame(width: 56)
                                 VStack(alignment: .leading) {
-                                    Text(e.book.title).font(.system(.body, design: .serif, weight: .semibold))
+                                    Text((plex.known[e.id] ?? e.book).title).font(.system(.body, design: .serif, weight: .semibold))
                                     Text("Book \(e.number)").font(.caption).foregroundStyle(.secondary)
                                 }
                             }

@@ -148,6 +148,7 @@ struct LibraryView: View {
             .modifier(MiniPlayer())
             .tabItem { Label("Folders", systemImage: "folder") }
         }
+        .onChange(of: plex.revision) { Task { await load() } }
     }
     private func tile(_ b: Item, progress: Double? = nil) -> some View {
         NavigationLink(value: b) {
@@ -168,6 +169,8 @@ struct LibraryView: View {
             (books, series) = Series.build(plex.renamed(raw), paths: (try? await plex.paths()) ?? [:])
             plex.known = Dictionary(books.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             error = nil
+            player.update(plex.known)
+            downloads.update(plex.known, plex: plex)
         } catch { self.error = "Can’t reach your server. Downloaded books still play." }
         loading = false
         await player.sync(plex, books: books)
@@ -208,19 +211,21 @@ struct BookView: View {
     @State private var inspecting: Item?
     @State private var error: String?
 
+    private var current: Item { plex.known[book.id] ?? book }
+
     var body: some View {
         List {
             VStack(spacing: 10) {
-                Cover(book: book).frame(maxWidth: 240)
-                Text(book.title).font(.system(.title, design: .serif, weight: .bold))
-                Text(book.author).foregroundStyle(.secondary)
-                if let place = book.place { Text(place).font(.subheadline) }
+                Cover(book: current).frame(maxWidth: 240)
+                Text(current.title).font(.system(.title, design: .serif, weight: .bold))
+                Text(current.author).foregroundStyle(.secondary)
+                if let place = current.place { Text(place).font(.subheadline) }
                 if let info {
                     if !info.series.isEmpty { Text(info.series).font(.subheadline) }
                     if !info.narrators.isEmpty { Text("Narrated by \(info.narrators)").font(.subheadline) }
                     Text([info.year.map(String.init), info.studio].compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
                 }
-                Button { player.play(book, tracks: tracks, plex: plex) } label: {
+                Button { player.play(current, tracks: tracks, plex: plex) } label: {
                     Label(player.marks[book.id] == nil ? "Play" : "Resume", systemImage: "play.fill").frame(maxWidth: .infinity)
                 }.buttonStyle(.borderedProminent).controlSize(.large).disabled(tracks.isEmpty)
                 if let p = downloads.progress[book.id] {
@@ -233,13 +238,13 @@ struct BookView: View {
                         .buttonStyle(.borderless).disabled(tracks.isEmpty)
                     if let e = downloads.error { Text(e).foregroundStyle(.red) }
                 }
-                if let s = book.summary, !s.isEmpty { Text(s).font(.system(.callout, design: .serif)).lineSpacing(3).multilineTextAlignment(.leading) }
+                if let s = info?.summary ?? current.summary, !s.isEmpty { Text(s).font(.system(.callout, design: .serif)).lineSpacing(3).multilineTextAlignment(.leading) }
                 if let error { Text(error).foregroundStyle(.red) }
             }
             .multilineTextAlignment(.center).frame(maxWidth: .infinity).listRowSeparator(.hidden)
             ForEach(Array(tracks.enumerated()), id: \.element.id) { i, t in
                 HStack {
-                Button { player.play(book, tracks: tracks, plex: plex, at: i) } label: {
+                Button { player.play(current, tracks: tracks, plex: plex, at: i) } label: {
                     HStack {
                         Text(book.folder == nil ? t.label(i + 1) : t.title).foregroundStyle(player.book?.id == book.id && player.index == i ? Color.accentColor : .primary)
                         Spacer()
@@ -252,7 +257,7 @@ struct BookView: View {
         }
         .listStyle(.plain).navigationBarTitleDisplayMode(.inline)
         .sheet(item: $inspecting) { InfoView(track: $0) }
-        .task {
+        .task(id: plex.revision) {
             if book.folder == nil {
                 Task { info = try? await plex.details(book) }
                 Task { if let fresh = try? await plex.tracks(book) { player.adopt(book, tracks: fresh) } }

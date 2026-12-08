@@ -219,6 +219,7 @@ struct PlexError: LocalizedError {
         let fields = ["title", "summary", "studio", "originallyAvailableAt", "style", "mood", "thumb"]
         try await edit(id, Dictionary(uniqueKeysWithValues: fields.map { ($0 + ".locked", "0") }))
     }
+    var revision = 0   // bumped after an edit so screens reload
     var known: [String: Item] = [:]   // books with their cleaned titles
     func info(_ id: String) async throws -> FileInfo? {
         struct Files: Decodable { var Metadata: [FileInfo]? }

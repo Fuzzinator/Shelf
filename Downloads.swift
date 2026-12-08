@@ -57,6 +57,14 @@ struct SavedBook: Codable { let book: Item; let tracks: [Item] }
         try? FileManager.default.removeItem(at: to)
         try FileManager.default.moveItem(at: temp, to: to)
     }
+    func update(_ books: [String: Item], plex: Plex) {
+        for (id, old) in saved {
+            guard let fresh = books[id], fresh.title != old.book.title || fresh.thumb != old.book.thumb else { continue }
+            saved[id] = SavedBook(book: fresh, tracks: old.tracks)
+            if let art = plex.art(fresh) { Task { try? await fetch(art, to: Self.cover(id)) } }
+        }
+        persist()
+    }
     func remove(_ id: String) {
         jobs[id]?.cancel()
         try? FileManager.default.removeItem(at: Self.folder(id))

@@ -121,6 +121,8 @@ struct MatchSearch: View {
         Task {
             do {
                 let problem = try await plex.save(r, to: book.id)
+                try? await Task.sleep(for: .seconds(1.5))   // give Plex a moment to store the cover
+                plex.revision += 1
                 await done()
                 if let problem { status = problem } else { dismiss() }
             } catch { status = "Couldn’t save. \(error.localizedDescription)" }

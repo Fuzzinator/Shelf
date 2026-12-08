@@ -1,6 +1,17 @@
 import SwiftUI
 
 extension Player {
+    // Swaps in fresh details for the playing book and saved positions.
+    func update(_ books: [String: Item]) {
+        if let id = book?.id, let fresh = books[id] { book = fresh }
+        for (id, mark) in marks where books[id] != nil {
+            var m = mark
+            m.book = books[id]!
+            marks[id] = m
+        }
+        persist()
+    }
+
     // Takes Plex's position when it is newer than the phone's. Returns true if the phone's is newer.
     @discardableResult func adopt(_ book: Item, tracks: [Item]) -> Bool {
         if self.book?.id == book.id && playing { return false }
