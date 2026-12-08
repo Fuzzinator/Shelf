@@ -135,23 +135,34 @@ struct Library: Identifiable, Hashable { let id, title: String }
         let b: Box<Items> = try await get(url(base!, "/library/sections/\(library!)/all", ["type": "9"], token: token))
         return b.MediaContainer.Metadata ?? []
     }
-    func matches(_ id: String, title: String, author: String) async throws -> [Candidate] {
-        struct Library: Decodable { let key: String; var agent, language: String? }
-        struct Libraries: Decodable { var Directory: [Library]? }
-        struct Results: Decodable { var SearchResult: [Candidate]? }
-        let all: Box<Libraries> = try await get(url(base!, "/library/sections", token: token))
-        let section = all.MediaContainer.Directory?.first { $0.key == library }
-        var query = ["manual": "1", "title": title, "artist": author]
-        query["agent"] = section?.agent
-        query["language"] = section?.language
-        let b: Box<Results> = try await get(url(base!, "/library/metadata/\(id)/matches", query, token: token))
-        return b.MediaContainer.SearchResult ?? []
+    // Writes the details straight into the book and locks them, so no Plex agent is needed.
+    private func edit(_ id: String, _ fields: [String: String]) async throws {
+        var q = fields
+        q["type"] = "9"
+        q["id"] = id
+        _ = try await data(url(base!, "/library/sections/\(library!)/all", q, token: token), method: "PUT")
     }
-    func match(_ id: String, _ r: Candidate) async throws {
-        _ = try await data(url(base!, "/library/metadata/\(id)/match", ["guid": r.guid, "name": r.name], token: token), method: "PUT")
+    func save(_ r: AudibleBook, to id: String) async throws {
+        var q: [String: String] = [:]
+        func set(_ field: String, _ value: String?) {
+            guard let value, !value.isEmpty else { return }
+            q[field + ".value"] = value
+            q[field + ".locked"] = "1"
+        }
+        set("title", r.title)
+        set("summary", r.publisher_summary?.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression))
+        set("studio", r.publisher_name)
+        set("originallyAvailableAt", r.release_date)
+        for (i, n) in (r.narrators ?? []).enumerated() { q["style[\(i)].tag.tag"] = n.name; q["style.locked"] = "1" }
+        if let s = r.series?.first { q["mood[0].tag.tag"] = "Series: \(s.title)"; q["mood.locked"] = "1" }
+        try await edit(id, q)
+        if let cover = r.product_images?["500"] {
+            _ = try await data(url(base!, "/library/metadata/\(id)/posters", ["url": cover], token: token), method: "POST")
+        }
     }
-    func unmatch(_ id: String) async throws {
-        _ = try await data(url(base!, "/library/metadata/\(id)/unmatch", token: token), method: "PUT")
+    func unlock(_ id: String) async throws {
+        let fields = ["title", "summary", "studio", "originallyAvailableAt", "style", "mood", "thumb"]
+        try await edit(id, Dictionary(uniqueKeysWithValues: fields.map { ($0 + ".locked", "0") }))
     }
     var known: [String: Item] = [:]   // books with their cleaned titles
     func info(_ id: String) async throws -> FileInfo? {

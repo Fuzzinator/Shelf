@@ -1,43 +1,55 @@
 import SwiftUI
 
-struct Candidate: Decodable, Identifiable {
-    let guid, name: String
-    var year, score: Int?
-    var parentName: String?
-    var id: String { guid }
+// A result from Audible's public catalog. The API is undocumented and may change.
+struct AudibleBook: Decodable, Identifiable {
+    struct Person: Decodable { let name: String }
+    struct Run: Decodable { let title: String; var sequence: String? }
+    let asin: String
+    var title, publisher_summary, publisher_name, release_date: String?
+    var authors, narrators: [Person]?
+    var series: [Run]?
+    var product_images: [String: String]?
+    var id: String { asin }
+    var byline: String {
+        [authors?.map(\.name).joined(separator: ", "),
+         narrators.map { "read by " + $0.map(\.name).joined(separator: ", ") },
+         series?.first.map { "\($0.title) \($0.sequence ?? "")" },
+         release_date.map { String($0.prefix(4)) }].compactMap { $0 }.joined(separator: " · ")
+    }
+    static func search(title: String, author: String) async throws -> [AudibleBook] {
+        struct Reply: Decodable { var products: [AudibleBook]? }
+        var c = URLComponents(string: "https://api.audible.com/1.0/catalog/products")!
+        var q = ["keywords": title, "num_results": "20", "products_sort_by": "Relevance", "image_sizes": "500",
+                 "response_groups": "contributors,product_desc,product_attrs,product_extended_attrs,media,series"]
+        if !author.isEmpty { q["author"] = author }
+        c.queryItems = q.map { URLQueryItem(name: $0.key, value: $0.value) }
+        let (data, _) = try await URLSession.shared.data(from: c.url!)
+        return try JSONDecoder().decode(Reply.self, from: data).products ?? []
+    }
 }
 
-// Match, Fix Match and Unmatch for the book a file belongs to. Nothing runs until tapped.
 struct MatchSection: View {
     @Environment(Plex.self) private var plex
     let bookID: String
     let fileName: String
     @State private var book: Item?
-    @State private var confirming = false
     @State private var message: String?
 
-    private var matched: Bool {
-        guard let g = book?.guid else { return false }
-        return !g.hasPrefix("local://") && !g.contains("agents.none")
-    }
     var body: some View {
-        Section("Book match") {
+        Section("Book details") {
             if let book {
-                Text(matched ? "Matched: \(book.title)" : "Not matched")
-                NavigationLink(matched ? "Fix Match" : "Match") { MatchSearch(book: book, fileName: fileName) { await load() } }
-                if matched { Button("Unmatch", role: .destructive) { confirming = true } }
+                Text(book.title)
+                NavigationLink("Match with Audible") { MatchSearch(book: book, fileName: fileName) { await load() } }
+                Button("Unlock saved details") {
+                    Task {
+                        do { try await plex.unlock(bookID); message = "Unlocked. A Plex refresh can now replace them." }
+                        catch { message = "Plex refused. Only the server owner can edit books." }
+                    }
+                }
             }
             if let message { Text(message).foregroundStyle(.secondary) }
         }
         .task { await load() }
-        .confirmationDialog("Unmatch this book on your Plex server?", isPresented: $confirming, titleVisibility: .visible) {
-            Button("Unmatch", role: .destructive) {
-                Task {
-                    do { try await plex.unmatch(bookID); await load() }
-                    catch { message = "Plex refused. Only the server owner can change matches." }
-                }
-            }
-        }
     }
     private func load() async {
         book = try? await plex.details(Item(ratingKey: bookID, title: ""))
@@ -52,8 +64,8 @@ struct MatchSearch: View {
     let done: () async -> Void
     @State private var title = ""
     @State private var author = ""
-    @State private var results: [Candidate] = []
-    @State private var picked: Candidate?
+    @State private var results: [AudibleBook] = []
+    @State private var picked: AudibleBook?
     @State private var status: String?
 
     var body: some View {
@@ -65,17 +77,19 @@ struct MatchSearch: View {
                         .buttonStyle(.borderless).accessibilityLabel("Clear")
                 }
             }
-            Section("Author (optional)") {
-                TextField("Author", text: $author).textFieldStyle(.roundedBorder)
-            }
+            Section("Author (optional)") { TextField("Author", text: $author).textFieldStyle(.roundedBorder) }
             Button("Search") { search() }.disabled(title.isEmpty)
             if let status { Text(status).foregroundStyle(.secondary) }
             ForEach(results) { r in
                 Button { picked = r } label: {
-                    VStack(alignment: .leading) {
-                        Text(r.name)
-                        Text([r.parentName, r.year.map(String.init), r.score.map { "\($0)% match" }].compactMap { $0 }.joined(separator: " · "))
-                            .font(.caption).foregroundStyle(.secondary)
+                    HStack(spacing: 12) {
+                        AsyncImage(url: r.product_images?["500"].flatMap(URL.init(string:))) { $0.resizable().scaledToFit() }
+                        placeholder: { Color.secondary.opacity(0.15) }
+                            .frame(width: 56, height: 56)
+                        VStack(alignment: .leading) {
+                            Text(r.title ?? "Untitled")
+                            Text(r.byline).font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                 }
             }
@@ -88,29 +102,25 @@ struct MatchSearch: View {
                 author = book.parentTitle ?? ""
             }
         }
-        .alert("Save this match to Plex?", isPresented: Binding(get: { picked != nil }, set: { if !$0 { picked = nil } }), presenting: picked) { r in
+        .alert("Save these details to Plex?", isPresented: Binding(get: { picked != nil }, set: { if !$0 { picked = nil } }), presenting: picked) { r in
             Button("Save") { apply(r) }
             Button("Cancel", role: .cancel) {}
-        } message: { Text($0.name) }
+        } message: { Text("This replaces the current title, summary and cover of “\(book.title)” with those of “\($0.title ?? "")”.") }
     }
     private func search() {
         status = "Searching…"; results = []
         Task {
             do {
-                results = try await plex.matches(book.id, title: title, author: author)
+                results = try await AudibleBook.search(title: title, author: author)
                 status = results.isEmpty ? "No matches. Try a shorter title." : nil
-            } catch { status = "Search failed. Only the server owner can match books." }
+            } catch { status = "Audible search failed." }
         }
     }
-    private func apply(_ r: Candidate) {
+    private func apply(_ r: AudibleBook) {
         status = "Saving…"
         Task {
-            do {
-                try await plex.match(book.id, r)
-                try? await Task.sleep(for: .seconds(3))   // Plex updates the book in the background
-                await done()
-                dismiss()
-            } catch { status = "Couldn’t save the match." }
+            do { try await plex.save(r, to: book.id); await done(); dismiss() }
+            catch { status = "Couldn’t save. Only the server owner can edit books." }
         }
     }
 }
