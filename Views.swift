@@ -6,6 +6,11 @@ import SwiftUI
     @State private var downloads = Downloads()
     @AppStorage("theme") private var theme = "system"
     @AppStorage("accent") private var accent = "Plum"
+    // Also recolors the tab bar and toolbar buttons that are already on screen.
+    private func applyTint() {
+        let color = UIColor(palette[accent] ?? .blue)
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).forEach { $0.tintColor = color }
+    }
     var body: some Scene {
         WindowGroup {
             Group {
@@ -14,6 +19,8 @@ import SwiftUI
             .environment(plex).environment(player).environment(downloads)
             .preferredColorScheme(theme == "light" ? .light : theme == "dark" ? .dark : nil)
             .tint(palette[accent])
+            .onAppear { applyTint() }
+            .onChange(of: accent) { applyTint() }
         }
     }
 }
@@ -110,7 +117,7 @@ struct LibraryView: View {
         LibraryTab(reload: load)
             .modifier(MiniPlayer())
             .tabItem { Label("Library", systemImage: "books.vertical") }
-        NavigationStack { BrowseView(title: "Collections", path: "/library/sections/\(plex.library ?? "")/collections") }
+        NavigationStack { BrowseView(title: "Collections", path: "/library/sections/\(plex.library ?? "")/collections", showDownloads: true) }
             .id("collections-" + (plex.library ?? ""))
             .modifier(MiniPlayer())
             .tabItem { Label("Collections", systemImage: "square.stack") }
@@ -208,7 +215,7 @@ struct BookView: View {
                     Label(player.marks[book.id] == nil ? "Play" : "Resume", systemImage: "play.fill").frame(maxWidth: .infinity)
                 }.buttonStyle(.borderedProminent).controlSize(.large).disabled(tracks.isEmpty)
                 if let p = downloads.progress[book.id] {
-                    ProgressView(value: p) { Text("Downloading") }
+                    ProgressView(value: p) { Text(p == 0 ? "Starting download…" : "Downloading \(Int(p * 100))%") }
                     Button("Cancel download") { downloads.remove(book.id) }.buttonStyle(.borderless)
                 } else if downloads.saved[book.id] != nil {
                     Button("Remove download", role: .destructive) { player.removal = current }.buttonStyle(.borderless)
@@ -225,7 +232,7 @@ struct BookView: View {
                 HStack {
                 Button { player.play(current, tracks: tracks, plex: plex, at: i) } label: {
                     HStack {
-                        Text(book.folder == nil ? t.label(i + 1) : t.title).foregroundStyle(player.book?.id == book.id && player.index == i ? Color.accentColor : .primary)
+                        Text(book.folder == nil ? t.label(i + 1) : t.title).foregroundStyle(player.book?.id == book.id && player.index == i ? Color(UIColor.tintColor) : .primary)
                         Spacer()
                         Text(clock(Double(t.duration ?? 0) / 1000)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     }

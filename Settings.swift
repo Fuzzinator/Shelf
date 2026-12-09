@@ -40,8 +40,8 @@ struct SettingsView: View {
     @AppStorage("rewind") private var rewind = 0
     @AppStorage("syncProgress") private var sync = true
     @AppStorage("accent") private var accent = "Plum"
-    @AppStorage("highlight") private var highlight = "Orange"
     @AppStorage("coverSize") private var coverSize = 150.0
+    @AppStorage("finishMinutes") private var finishMinutes = 3
     @AppStorage("boost") private var boost = 1.0
     @AppStorage("level") private var level = false
     @AppStorage("spatial") private var spatial = false
@@ -62,10 +62,7 @@ struct SettingsView: View {
                 Picker("Theme", selection: $theme) {
                     Text("Match system").tag("system"); Text("Light").tag("light"); Text("Dark").tag("dark")
                 }
-            }
-            Section("Customize") {
-                Picker("Accent color", selection: $accent) { ForEach(palette.keys.sorted(), id: \.self) { Text($0) } }
-                Picker("Secondary color", selection: $highlight) { ForEach(palette.keys.sorted(), id: \.self) { Text($0) } }
+                VStack(alignment: .leading) { Text("Accent color"); ColorRow(selection: $accent) }
                 Picker("Cover size", selection: $coverSize) { Text("Small").tag(100.0); Text("Medium").tag(150.0); Text("Large").tag(220.0) }
             }
             Section("Mobile data") {
@@ -86,6 +83,9 @@ struct SettingsView: View {
                     ForEach([0.8, 1, 1.15, 1.25, 1.5, 1.75, 2] as [Float], id: \.self) { Text("\($0.formatted())×").tag($0) }
                 }
                 Toggle("Sync progress with Plex", isOn: $sync)
+                Picker("Count as finished with", selection: $finishMinutes) {
+                    ForEach([1, 2, 3, 5, 10], id: \.self) { Text("\($0) min left").tag($0) }
+                }
             }
             Section("Sound") {
                 Picker("Volume boost", selection: $boost) {

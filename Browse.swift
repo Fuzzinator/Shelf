@@ -19,6 +19,8 @@ struct BrowseView: View {
     let title, path: String
     @State private var nodes: [Node] = []
     @State private var status: String? = "Loading…"
+    @State private var search = ""
+    var showDownloads = false
     @State private var inspecting: Item?
     @State private var pick: Pick?
     @State private var matching: Item?
@@ -33,7 +35,7 @@ struct BrowseView: View {
     var body: some View {
         List {
             if let status { Text(status).foregroundStyle(.secondary) }
-            ForEach(nodes) { n in
+            ForEach(nodes.filter { search.isEmpty || $0.title.localizedStandardContains(search) || $0.fileName.localizedStandardContains(search) }) { n in
                 if n.type == "album", let book = n.ratingKey.flatMap({ plex.known[$0] }) ?? n.item {
                     NavigationLink { BookView(book: book) } label: { row(book, book.title, n.parentTitle) }
                         .modifier(BookActions(book: book, collection: collectionID))
@@ -86,7 +88,10 @@ struct BrowseView: View {
                 }
             }
         }
-        .listStyle(.plain).navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+        .listStyle(.plain).navigationTitle(title)
+        .navigationBarTitleDisplayMode(showDownloads || title == "Folders" ? .large : .inline)
+        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
+        .toolbar { if showDownloads { NavigationLink { DownloadsView(list: true) } label: { DownloadBadge() } } }
         .alert("Rename collection", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { c in
             TextField("Name", text: $newName)
             Button("Save") { change { try await plex.renameCollection(c.ratingKey ?? "", to: newName) } }

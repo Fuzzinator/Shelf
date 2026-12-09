@@ -2,7 +2,7 @@ import SwiftUI
 import AVFoundation
 import MediaPlayer
 
-struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress: Double; var date: Date }
+struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress: Double; var date: Date; var length: Double? }
 
 @MainActor @Observable final class Player {
     var book: Item?
@@ -16,6 +16,20 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     private var paused = false
     var queue: [Item] = []
     var removal: Item?
+    var finishedIDs = Set(Prefs.d.stringArray(forKey: "finished") ?? [])
+    func finished(_ b: Item) -> Bool {
+        if finishedIDs.contains(b.id) { return true }
+        if let m = marks[b.id] {
+            let minutes = Prefs.d.object(forKey: "finishMinutes") as? Int ?? 3
+            if let len = m.length, len > 0 { return (1 - m.progress) * len <= Double(minutes * 60) }
+            return m.progress >= 0.98
+        }
+        return (b.leafCount ?? 0) > 0 && (b.viewedLeafCount ?? 0) >= (b.leafCount ?? 0)
+    }
+    func setFinished(_ id: String, _ done: Bool) {
+        if done { finishedIDs.insert(id) } else { finishedIDs.remove(id) }
+        Prefs.d.set(Array(finishedIDs), forKey: "finished")
+    }
     var output = AVAudioSession.sharedInstance().currentRoute.outputs.first?.portName ?? ""
     func reload() { if book != nil { load(index, at: time) } }
     private var target: Double?   // latest requested position
@@ -74,7 +88,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     func play(_ b: Item, tracks t: [Item], plex p: Plex, at i: Int? = nil) {
         guard !t.isEmpty else { return }
         if book != nil { save(); remember() }
-        queue = []
+        queue = []; setFinished(b.id, false)
         plex = p; book = b; tracks = t; artwork = nil
         let mark = marks[b.id]
         load(min(i ?? mark?.track ?? 0, t.count - 1), at: i == nil ? mark?.seconds ?? 0 : 0)
@@ -159,7 +173,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         if Prefs.d.bool(forKey: "syncProgress"), tracks.indices.contains(index) { plex?.scrobble(tracks[index]) }
         if index + 1 < tracks.count { load(index + 1); save() }
         else if let book {
-            playing = false; marks[book.id] = nil; persist()
+            playing = false; marks[book.id] = nil; persist(); setFinished(book.id, true)
             guard let next = queue.first, let plex else { return }
             let rest = Array(queue.dropFirst())
             Task {
@@ -176,7 +190,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         guard let book, tracks.indices.contains(index) else { return }
         let total = tracks.reduce(0.0) { $0 + Double($1.duration ?? 0) / 1000 }
         let done = tracks.prefix(index).reduce(time) { $0 + Double($1.duration ?? 0) / 1000 }
-        marks[book.id] = Bookmark(book: book, track: index, seconds: time, progress: total > 0 ? min(done / total, 1) : 0, date: Date())
+        marks[book.id] = Bookmark(book: book, track: index, seconds: time, progress: total > 0 ? min(done / total, 1) : 0, date: Date(), length: total)
         persist()
     }
     func persist() { UserDefaults.standard.set(try? JSONEncoder().encode(marks), forKey: "marks") }

@@ -1,7 +1,118 @@
 import SwiftUI
 
-let palette: [String: Color] = ["Plum": Color(red: 0.48, green: 0.36, blue: 0.78), "Blue": .blue, "Teal": .teal,
-                                "Green": .green, "Orange": .orange, "Red": .red, "Pink": .pink, "Gray": .gray]
+func hex(_ v: Int) -> Color { Color(red: Double((v >> 16) & 255) / 255, green: Double((v >> 8) & 255) / 255, blue: Double(v & 255) / 255) }
+let paletteOrder = ["Plum", "Blue", "Teal", "Green", "Forest", "Powder", "Orange", "Red", "Pink", "Gray"]
+let palette: [String: Color] = ["Plum": hex(0x7A5CC7), "Blue": .blue, "Teal": .teal, "Green": .green, "Forest": hex(0x228B22),
+                                "Powder": hex(0xBEEEEF), "Orange": .orange, "Red": .red, "Pink": .pink, "Gray": .gray]
+
+struct ColorRow: View {
+    @Binding var selection: String
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 12) {
+                ForEach(paletteOrder, id: \.self) { name in
+                    Button { selection = name } label: {
+                        Circle().fill(palette[name] ?? .gray).frame(width: 34, height: 34)
+                            .overlay(Circle().stroke(.primary.opacity(0.25), lineWidth: 1))
+                            .overlay { if selection == name { Image(systemName: "checkmark").font(.footnote.bold()).foregroundStyle(.black.opacity(0.7)) } }
+                    }.buttonStyle(.borderless).accessibilityLabel(name)
+                }
+            }.padding(.vertical, 4)
+        }
+    }
+}
+
+// The toolbar button: a progress ring while anything downloads, a red mark if something failed.
+struct DownloadBadge: View {
+    @Environment(Downloads.self) private var downloads
+    var body: some View {
+        let values = Array(downloads.progress.values)
+        if !values.isEmpty {
+            let overall = values.reduce(0, +) / Double(values.count)
+            ZStack {
+                Circle().stroke(.secondary.opacity(0.3), lineWidth: 2.5)
+                Circle().trim(from: 0, to: max(overall, 0.03)).stroke(style: StrokeStyle(lineWidth: 2.5, lineCap: .round)).rotationEffect(.degrees(-90))
+                Image(systemName: "arrow.down").font(.system(size: 10, weight: .bold))
+            }
+            .frame(width: 22, height: 22).accessibilityLabel("Downloading, \(Int(overall * 100)) percent")
+        } else if !downloads.failed.isEmpty {
+            Image(systemName: "exclamationmark.circle").foregroundStyle(.red).accessibilityLabel("A download failed")
+        } else {
+            Image(systemName: "arrow.down.circle")
+        }
+    }
+}
+
+struct DownloadsView: View {
+    @Environment(Downloads.self) private var downloads
+    @Environment(Plex.self) private var plex
+    let list: Bool
+
+    var body: some View {
+        let books = downloads.saved.values.map(\.book).sorted(by: byTitle)
+        let busy = downloads.active.values.sorted(by: byTitle)
+        let failed = downloads.failed.values.sorted { byTitle($0.book, $1.book) }
+        Group {
+            if list {
+                List {
+                    status(busy, failed)
+                    if !books.isEmpty {
+                        Section("Downloaded") {
+                            ForEach(books) { b in
+                                NavigationLink { BookView(book: b) } label: {
+                                    HStack(spacing: 12) {
+                                        Cover(book: b).frame(width: 56)
+                                        VStack(alignment: .leading) { Text(b.title).font(.system(.body, design: .serif, weight: .semibold)); Text(b.author).font(.caption).foregroundStyle(.secondary) }
+                                    }
+                                }.modifier(BookActions(book: b))
+                            }
+                        }
+                    }
+                }.listStyle(.plain)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) { status(busy, failed); BookGrid(books: books) }.padding()
+                }
+            }
+        }
+        .navigationTitle("Downloads")
+        .overlay { if books.isEmpty && busy.isEmpty && failed.isEmpty { Text("Nothing downloaded yet.").foregroundStyle(.secondary) } }
+    }
+
+    @ViewBuilder private func status(_ busy: [Item], _ failed: [Failure]) -> some View {
+        ForEach(busy) { b in
+            let p = downloads.progress[b.id] ?? 0
+            row(b) {
+                ProgressView(value: p)
+                HStack {
+                    Text(p == 0 ? "Starting…" : "Downloading \(Int(p * 100))%").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Cancel", role: .destructive) { downloads.remove(b.id) }
+                }
+            }
+        }
+        ForEach(failed) { f in
+            row(f.book) {
+                Text("Failed").font(.caption.bold()).foregroundStyle(.red)
+                Text(f.message).font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    Button("Retry") { downloads.start(f.book, tracks: f.tracks, plex: plex) }
+                    Spacer()
+                    Button("Dismiss", role: .destructive) { downloads.remove(f.book.id) }
+                }
+            }
+        }
+    }
+    private func row<C: View>(_ b: Item, @ViewBuilder _ content: () -> C) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Cover(book: b).frame(width: 56)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(b.title).font(.system(.body, design: .serif, weight: .semibold)).lineLimit(2)
+                content()
+            }
+        }.buttonStyle(.borderless)
+    }
+}
 
 extension Plex {
     func all(_ downloads: Downloads) -> [Item] { known.isEmpty ? downloads.saved.values.map(\.book) : Array(known.values) }
@@ -17,17 +128,16 @@ func byTitle(_ a: Item, _ b: Item) -> Bool { a.title.localizedStandardCompare(b.
 
 struct BookTile: View {
     @Environment(Player.self) private var player
-    @AppStorage("highlight") private var highlight = "Orange"
     let book: Item
     var recent = false
     var body: some View {
         NavigationLink(value: book) {
             VStack(alignment: .leading, spacing: 6) {
                 Cover(book: book)
-                if let m = player.marks[book.id] { ProgressView(value: m.progress).tint(palette[highlight]) }
+                if let m = player.marks[book.id] { ProgressView(value: m.progress) }
                 Text(book.title).font(.system(.subheadline, design: .serif, weight: .semibold)).lineLimit(2)
                 Text(book.author).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                if let place = book.place { Text(place).font(.caption2).foregroundStyle(palette[highlight] ?? .secondary).lineLimit(2) }
+                if let place = book.place { Text(place).font(.caption2).foregroundStyle(.tint).lineLimit(2) }
             }.multilineTextAlignment(.leading)
         }
         .buttonStyle(.plain)
@@ -40,7 +150,7 @@ struct BookGrid: View {
     let books: [Item]
     var body: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: size), spacing: 16, alignment: .top)], spacing: 22) {
-            ForEach(books) { BookTile(book: $0).id($0.id) }
+            ForEach(books) { BookTile(book: $0) }
         }
     }
 }
@@ -60,10 +170,11 @@ struct HomeView: View {
         switch section {
         case "Continue listening":
             return player.marks.values.sorted { $0.date > $1.date }
+                .filter { !player.finished($0.book) }
                 .compactMap { plex.known[$0.book.id] ?? (plex.known.isEmpty || $0.book.folder != nil ? $0.book : nil) }
         case "Recently added": return Array(all.sorted { ($0.addedAt ?? 0) > ($1.addedAt ?? 0) }.prefix(20))
         case "Recently released": return Array(all.sorted { ($0.originallyAvailableAt ?? "") > ($1.originallyAvailableAt ?? "") }.prefix(20))
-        default: return all.filter(isFinished).sorted(by: byTitle)
+        default: return all.filter { player.finished($0) }.sorted(by: byTitle)
         }
     }
 
@@ -95,10 +206,7 @@ struct HomeView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button(action: settings) { Image(systemName: "gearshape") } }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    NavigationLink {
-                        ScrollView { BookGrid(books: downloads.saved.values.map(\.book).sorted(by: byTitle)).padding() }
-                            .navigationTitle("Downloads")
-                    } label: { Image(systemName: "arrow.down.circle") }.accessibilityLabel("Downloads")
+                    NavigationLink { DownloadsView(list: false) } label: { DownloadBadge() }.accessibilityLabel("Downloads")
                     Menu {
                         ForEach(names, id: \.self) { n in
                             Toggle(n, isOn: Binding(get: { !hidden.contains(n) },
@@ -118,17 +226,16 @@ struct LibraryTab: View {
     @AppStorage("sort") private var sort = "Title"
     @AppStorage("filter") private var filter = "All"
     @State private var search = ""
-    @State private var showSearch = true
     let reload: () async -> Void
 
     private var shown: [Item] {
         plex.all(downloads).filter { b in
             if !search.isEmpty && !plex.matches(b, search) { return false }
             switch filter {
-            case "In progress": return player.marks[b.id] != nil
-            case "Not started": return player.marks[b.id] == nil && (b.viewedLeafCount ?? 0) == 0
-            case "Unfinished": return !isFinished(b)
-            case "Finished": return isFinished(b)
+            case "In progress": return player.marks[b.id] != nil && !player.finished(b)
+            case "Not started": return player.marks[b.id] == nil && (b.viewedLeafCount ?? 0) == 0 && !player.finished(b)
+            case "Unfinished": return !player.finished(b)
+            case "Finished": return player.finished(b)
             case "Downloaded": return downloads.saved[b.id] != nil
             case "Not in a collection": return !plex.collected.contains(b.id)
             default: return true
@@ -150,38 +257,50 @@ struct LibraryTab: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     if list.isEmpty { Text("No books to show.").foregroundStyle(.secondary).padding(.top, 80) }
-                    BookGrid(books: list).padding().padding(.top, 44).padding(.trailing, 10)
-                }
-                .simultaneousGesture(DragGesture().onChanged { g in
-                    if abs(g.translation.height) > 20 { withAnimation { showSearch = g.translation.height > 0 } }
-                })
-                .overlay(alignment: .top) {
-                    if showSearch || !search.isEmpty {
-                        TextField("Search books", text: $search).textFieldStyle(.roundedBorder).padding(8).background(.bar)
-                    }
+                    BookGrid(books: list).padding().padding(.trailing, 14)
                 }
                 .overlay(alignment: .trailing) {
                     if sort == "Title" || sort == "Author" {
-                        VStack(spacing: 0) {
-                            ForEach("#ABCDEFGHIJKLMNOPQRSTUVWXYZ".map(String.init), id: \.self) { letter in
-                                Button {
-                                    let hit = list.first { letter == "#" || (sort == "Author" ? $0.author : $0.title).uppercased() >= letter }
-                                    if let hit { proxy.scrollTo(hit.id, anchor: .top) }
-                                } label: { Text(letter).font(.caption2.bold()).frame(width: 18) }
-                            }
+                        Scrubber { letter in
+                            let hit = list.first { letter == "#" || (sort == "Author" ? $0.author : $0.title).uppercased() >= letter }
+                            if let hit { proxy.scrollTo(hit.id, anchor: .top) }
                         }
                     }
                 }
             }
-            .navigationTitle("Library").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("Library")
+            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search books")
             .navigationDestination(for: Item.self) { BookView(book: $0) }
             .refreshable { await reload() }
             .toolbar {
+                NavigationLink { DownloadsView(list: false) } label: { DownloadBadge() }
                 Menu {
                     Picker("Sort by", selection: $sort) { ForEach(["Title", "Author", "Recently added", "Release date", "Rating"], id: \.self) { Text($0) } }
                     Picker("Show", selection: $filter) { ForEach(["All", "In progress", "Not started", "Unfinished", "Finished", "Downloaded", "Not in a collection"], id: \.self) { Text($0) } }
                 } label: { Image(systemName: "line.3.horizontal.decrease.circle") }
             }
         }
+    }
+}
+
+// Touch or drag along the letters to jump through the list.
+struct Scrubber: View {
+    let pick: (String) -> Void
+    @State private var last = -1
+    private let letters = "#ABCDEFGHIJKLMNOPQRSTUVWXYZ".map(String.init)
+    var body: some View {
+        GeometryReader { geo in
+            VStack(spacing: 0) {
+                ForEach(letters, id: \.self) { Text($0).font(.caption2.bold()).frame(maxHeight: .infinity) }
+            }
+            .frame(width: 24).contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { g in
+                    let i = min(max(Int(g.location.y / (geo.size.height / Double(letters.count))), 0), letters.count - 1)
+                    if i != last { last = i; pick(letters[i]) }
+                }
+                .onEnded { _ in last = -1 })
+        }
+        .frame(width: 24).padding(.vertical, 100)
     }
 }

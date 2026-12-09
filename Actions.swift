@@ -59,8 +59,9 @@ struct BookMenu: View {
     private func mark(_ played: Bool) {
         run { tracks in
             if player.book?.id == book.id { player.stop() }
+            player.setFinished(book.id, played)
             for t in tracks { try await plex.setPlayed(played, track: t) }
-            player.dismiss(book.id)
+            if played { player.dismiss(book.id) } else { player.dismiss(book.id); player.setFinished(book.id, false) }
         }
     }
 }
