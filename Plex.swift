@@ -36,6 +36,7 @@ struct Server: Decodable, Identifiable {
     struct Link: Decodable { let uri: String; let local, relay: Bool; var address: String?; var port: Int? }
     let name, provides, clientIdentifier: String
     var accessToken: String?
+    var owned: Bool?
     var connections: [Link]
     var id: String { clientIdentifier }
 }
@@ -122,6 +123,8 @@ struct PlexError: LocalizedError {
                   (try? await data(url(u, "/library/sections", token: t), timeout: 6)) != nil else { continue }
             base = u; token = t
             UserDefaults.standard.set(s.id, forKey: "server")
+            isOwner = s.owned == true
+            UserDefaults.standard.set(isOwner, forKey: "owner")
             UserDefaults.standard.set(u, forKey: "base")
             UserDefaults.standard.set(t, forKey: "token")
             return
@@ -220,6 +223,8 @@ struct PlexError: LocalizedError {
         try await edit(id, Dictionary(uniqueKeysWithValues: fields.map { ($0 + ".locked", "0") }))
     }
     var suggestions: [Series] = []
+    var isOwner = UserDefaults.standard.bool(forKey: "owner")
+    var searchText: [String: String] = [:]
     var revision = 0   // bumped after an edit so screens reload
     var known: [String: Item] = [:]   // books with their cleaned titles
     func info(_ id: String) async throws -> FileInfo? {
@@ -297,6 +302,9 @@ struct PlexError: LocalizedError {
     }
     func deleteCollection(_ id: String) async throws {
         _ = try await data(url(base!, "/library/collections/\(id)", token: token), method: "DELETE")
+    }
+    func delete(_ id: String) async throws {
+        _ = try await data(url(base!, "/library/metadata/\(id)", token: token), method: "DELETE")
     }
     func changeServer() {
         ["base", "token", "library", "server", "manual"].forEach { UserDefaults.standard.removeObject(forKey: $0) }

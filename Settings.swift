@@ -39,6 +39,9 @@ struct SettingsView: View {
     @AppStorage("skipForward") private var forward = 30
     @AppStorage("rewind") private var rewind = 0
     @AppStorage("syncProgress") private var sync = true
+    @AppStorage("boost") private var boost = 1.0
+    @AppStorage("level") private var level = false
+    @AppStorage("spatial") private var spatial = false
     @State private var libraries: [Library] = []
     @State private var confirm: String?
 
@@ -51,7 +54,7 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Section { NavigationLink("Suggested collections") { SuggestedView() } }
+            if plex.isOwner { Section { NavigationLink("Suggested collections") { SuggestedView() }; NavigationLink("Fix matches") { FixAllView() } } }
             Section("Appearance") {
                 Picker("Theme", selection: $theme) {
                     Text("Match system").tag("system"); Text("Light").tag("light"); Text("Dark").tag("dark")
@@ -76,6 +79,14 @@ struct SettingsView: View {
                 }
                 Toggle("Sync progress with Plex", isOn: $sync)
             }
+            Section("Sound") {
+                Picker("Volume boost", selection: $boost) {
+                    Text("Off").tag(1.0); Text("Low").tag(1.5); Text("Medium").tag(2.0); Text("High").tag(3.0)
+                }
+                Toggle("Even out volume", isOn: $level)
+                Toggle("Spatial audio", isOn: $spatial)
+            }
+            .onChange(of: "\(boost) \(level) \(spatial)") { player.reload() }
             Section("Downloads") {
                 LabeledContent("Storage used", value: used)
                 Button("Remove all downloads", role: .destructive) { confirm = "Remove all downloads" }

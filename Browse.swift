@@ -22,6 +22,7 @@ struct BrowseView: View {
     @State private var inspecting: Item?
     @State private var pick: Pick?
     @State private var matching: Item?
+    @State private var doomed: Doomed?
     @State private var renaming: Node?
     @State private var newName = ""
     @State private var deleting: String?
@@ -42,10 +43,13 @@ struct BrowseView: View {
                         Button { inspecting = n.item } label: { Image(systemName: "info.circle") }.accessibilityLabel("File info")
                     }.buttonStyle(.borderless)
                     .contextMenu {
+                        if plex.isOwner, let file = n.item {
+                            Button("Delete file", systemImage: "trash", role: .destructive) { doomed = Doomed { [file] } }
+                        }
                         if let id = n.parentRatingKey {
                             Button("Add book to collection", systemImage: "square.stack") { pick = Pick(ids: [id], name: "") }
                             if let book = plex.known[id] {
-                                Button("Match with Audible", systemImage: "magnifyingglass") { matching = book }
+                                Button("Find Match", systemImage: "magnifyingglass") { matching = book }
                             }
                         }
                     }
@@ -55,13 +59,16 @@ struct BrowseView: View {
                         else { Label(n.title, systemImage: "folder") }
                     }
                     .contextMenu {
-                        if n.type == "collection", let id = n.ratingKey {
-                            Button("Play collection", systemImage: "play.fill") { playCollection(n) }
+                        if n.type == "collection" { Button("Play collection", systemImage: "play.fill") { playCollection(n) } }
+                        if plex.isOwner, n.type == "collection", let id = n.ratingKey {
                             Button("Rename", systemImage: "pencil") { newName = n.title; renaming = n }
                             Button("Delete collection", systemImage: "trash", role: .destructive) { deleting = id }
                         }
                         if n.ratingKey == nil {
                             Button("Create collection from folder", systemImage: "square.stack.badge.plus") { gather(n) }
+                            if plex.isOwner {
+                                Button("Delete folder’s files", systemImage: "trash", role: .destructive) { doomed = Doomed { try await files(in: n.key) } }
+                            }
                         }
                     }
                 }
@@ -77,6 +84,7 @@ struct BrowseView: View {
             Button("Delete", role: .destructive) { change { try await plex.deleteCollection(id) } }
             Button("Cancel", role: .cancel) {}
         } message: { _ in Text("Your books and files are not deleted.") }
+        .sheet(item: $doomed) { DeleteSheet(doomed: $0) }
         .sheet(item: $pick) { CollectionSheet(ids: $0.ids, suggested: $0.name) }
         .sheet(item: $matching) { MatchSheet(book: $0) }
         .sheet(item: $inspecting) { InfoView(track: $0) }
@@ -93,6 +101,15 @@ struct BrowseView: View {
                 if let detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
             }
         }
+    }
+    // Every audio file in a folder and its subfolders. Fails rather than returning a partial list.
+    private func files(in key: String) async throws -> [Item] {
+        var found: [Item] = []
+        for n in try await plex.browse(key) {
+            if n.type == "track" { if let item = n.item { found.append(item) } }
+            else if n.ratingKey == nil { found += try await files(in: n.key) }
+        }
+        return found
     }
     private func gather(_ folder: Node) {
         Task {

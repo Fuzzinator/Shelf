@@ -27,14 +27,17 @@ struct BookMenu: View {
         } else {
             Button("Remove download", systemImage: "trash") { downloads.remove(book.id) }
         }
-        if book.folder == nil {
-            Button("Add to collection", systemImage: "square.stack") { sheet = "collection" }
-            Button("Match with Audible", systemImage: "magnifyingglass") { sheet = "match" }
-            Button("Book info", systemImage: "info.circle") { sheet = "info" }
+        if book.folder == nil && plex.isOwner {
+            Button("Create or add to collection", systemImage: "square.stack") { sheet = "collection" }
+            Button("Find Match", systemImage: "magnifyingglass") { sheet = "match" }
         }
+        if book.folder == nil { Button("Book info", systemImage: "info.circle") { sheet = "info" } }
         Button("Mark as listened", systemImage: "checkmark.circle") { mark(true) }
         Button("Mark as unlistened", systemImage: "circle") { mark(false) }
-        if let collection {
+        if book.folder == nil && plex.isOwner {
+            Button("Delete from server", systemImage: "trash", role: .destructive) { sheet = "delete" }
+        }
+        if let collection, plex.isOwner {
             Button("Remove from this collection", systemImage: "minus.circle", role: .destructive) {
                 Task {
                     do { try await plex.remove(book.id, fromCollection: collection); plex.revision += 1 }
@@ -63,12 +66,14 @@ struct BookMenu: View {
 }
 
 struct BookSheets: ViewModifier {
+    @Environment(Plex.self) private var plex
     let book: Item
     @Binding var sheet: String?
     func body(content: Content) -> some View {
         content.sheet(isPresented: Binding(get: { sheet != nil }, set: { if !$0 { sheet = nil } })) {
             if sheet == "collection" { CollectionSheet(ids: [book.id], suggested: "") }
             else if sheet == "match" { MatchSheet(book: book) }
+            else if sheet == "delete" { DeleteSheet(doomed: Doomed { try await plex.tracks(book) }) }
             else { BookInfoView(book: book) }
         }
     }
@@ -119,9 +124,10 @@ struct BookInfoView: View {
                 row("Publisher", info?.studio)
                 row("Files", tracks.isEmpty ? nil : "\(tracks.count)")
                 row("Length", tracks.isEmpty ? nil : clock(Double(tracks.reduce(0) { $0 + ($1.duration ?? 0) }) / 1000))
-                row("Location", tracks.first?.Media?.first?.Part.first?.file)
+                if plex.isOwner { NavigationLink("Edit details") { EditBook(book: book) } }
+                if plex.isOwner { row("Location", tracks.first?.Media?.first?.Part.first?.file) }
                 if let s = info?.summary, !s.isEmpty { Text(rich(s)) }
-                MatchSection(bookID: book.id, fileName: searchName(tracks))
+                if plex.isOwner { MatchSection(bookID: book.id, fileName: searchName(tracks)) }
             }
             .navigationTitle("Book info").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { dismiss() } }

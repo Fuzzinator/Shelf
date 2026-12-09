@@ -39,7 +39,7 @@ struct MatchSection: View {
         Section("Book details") {
             if let book {
                 Text(book.title)
-                NavigationLink("Match with Audible") { MatchSearch(book: book, fileName: fileName) { await load() } }
+                NavigationLink("Find Match") { MatchSearch(book: book, fileName: fileName) { await load() } }
                 Button("Unlock saved details") {
                     Task {
                         do { try await plex.unlock(bookID); message = "Unlocked. A Plex refresh can now replace them." }
@@ -64,6 +64,7 @@ struct MatchSearch: View {
     let done: () async -> Void
     @State private var title = ""
     @State private var author = ""
+    @State private var source = "Audible"
     @State private var results: [AudibleBook] = []
     @State private var picked: AudibleBook?
     @State private var status: String?
@@ -78,6 +79,7 @@ struct MatchSearch: View {
                 }
             }
             Section("Author (optional)") { TextField("Author", text: $author).textFieldStyle(.roundedBorder) }
+            Picker("Source", selection: $source) { ForEach(["Audible", "Apple Books", "Open Library"], id: \.self) { Text($0) } }
             Button("Search") { search() }.disabled(title.isEmpty)
             if let status { Text(status).foregroundStyle(.secondary) }
             ForEach(results) { r in
@@ -111,9 +113,9 @@ struct MatchSearch: View {
         status = "Searching…"; results = []
         Task {
             do {
-                results = try await AudibleBook.search(title: title, author: author)
+                results = try await AudibleBook.find(source, title: title, author: author)
                 status = results.isEmpty ? "No matches. Try a shorter title." : nil
-            } catch { status = "Audible search failed." }
+            } catch { status = "\(source) search failed." }
         }
     }
     private func apply(_ r: AudibleBook) {

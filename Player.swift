@@ -15,6 +15,8 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     var notice: String?
     private var paused = false
     var queue: [Item] = []
+    var output = AVAudioSession.sharedInstance().currentRoute.outputs.first?.portName ?? ""
+    func reload() { if book != nil { load(index, at: time) } }
     private var target: Double?   // latest requested position
     private var seeking = false
     private var generation = 0
@@ -36,7 +38,8 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
                 self.load(self.index, at: self.time)
             }
         }
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, policy: .longFormAudio)
+        try? AVAudioSession.sharedInstance().setSupportsMultichannelContent(true)
         av.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] t in
             MainActor.assumeIsolated { self?.tick(t.seconds) }
         }
@@ -49,6 +52,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
             MainActor.assumeIsolated { if self?.playing == true { self?.pause() } }
         }
         NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+            MainActor.assumeIsolated { self?.output = AVAudioSession.sharedInstance().currentRoute.outputs.first?.portName ?? "" }
             guard note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
             MainActor.assumeIsolated { if self?.playing == true { self?.pause() } }
         }
@@ -68,7 +72,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
 
     func play(_ b: Item, tracks t: [Item], plex p: Plex, at i: Int? = nil) {
         guard !t.isEmpty else { return }
-        if book != nil { save() }
+        if book != nil { save(); remember() }
         queue = []
         plex = p; book = b; tracks = t; artwork = nil
         let mark = marks[b.id]
@@ -101,6 +105,8 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         }
         let item = AVPlayerItem(url: source)
         item.audioTimePitchAlgorithm = .timeDomain
+        item.allowedAudioSpatializationFormats = Prefs.d.bool(forKey: "spatial") ? .monoStereoAndMultichannel : []
+        Task { await Sound.attach(to: item) }
         av.replaceCurrentItem(with: item)
         generation += 1; seeking = false
         seek(seconds)

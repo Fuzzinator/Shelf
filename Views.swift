@@ -84,14 +84,30 @@ struct LibraryView: View {
     @State private var books: [Item] = []
     @State private var series: [Series] = []
     @State private var search = ""
+    @State private var showSettings = false
     @State private var sort = "Title"
     @State private var error: String?
     @State private var loading = true
 
+    private func matches(_ b: Item) -> Bool {
+        let text = "\(b.title) \(b.author) \(b.place ?? "") \(b.summary ?? "") \(plex.searchText[b.id] ?? "")"
+        let words = search.split(separator: " ").map(String.init)
+        let key = words.filter { !["the", "of", "a", "and"].contains($0.lowercased()) }
+        return (key.isEmpty ? words : key).allSatisfy { text.localizedStandardContains($0) }
+    }
+    private func index() async {
+        var text = ((try? await plex.paths()) ?? [:]).mapValues { $0.first?.file ?? "" }
+        for c in (try? await plex.browse("/library/sections/\(plex.library ?? "")/collections")) ?? [] {
+            for n in (try? await plex.browse(c.key)) ?? [] {
+                if let id = n.ratingKey { text[id, default: ""] += " " + c.title }
+            }
+        }
+        plex.searchText = text
+    }
     private var shown: [Item] {
         let local = downloads.saved.values.map(\.book)
         let source = offlineOnly || books.isEmpty ? local : books
-        let found = source.filter { search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) || $0.author.localizedCaseInsensitiveContains(search) }
+        let found = source.filter { search.isEmpty || matches($0) }
         return found.sorted {
             switch sort {
             case "Author": return ($0.author, $0.title) < ($1.author, $1.title)
@@ -132,9 +148,12 @@ struct LibraryView: View {
             .navigationDestination(for: Item.self) { BookView(book: $0) }
             .searchable(text: $search, prompt: "Title or author")
             .refreshable { await load() }
+            .sheet(isPresented: $showSettings) {
+                NavigationStack { SettingsView().toolbar { Button("Done") { showSettings = false } } }
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    NavigationLink { SettingsView() } label: { Image(systemName: "gearshape") }.accessibilityLabel("Settings")
+                    Button { showSettings = true } label: { Image(systemName: "gearshape") }.accessibilityLabel("Settings")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                 Menu {
@@ -148,13 +167,15 @@ struct LibraryView: View {
         .modifier(MiniPlayer())
         .tabItem { Label("Library", systemImage: "books.vertical") }
         NavigationStack { BrowseView(title: "Collections", path: "/library/sections/\(plex.library ?? "")/collections") }
-            .id(plex.library)
+            .id("collections-" + (plex.library ?? ""))
             .modifier(MiniPlayer())
             .tabItem { Label("Collections", systemImage: "square.stack") }
+        if plex.isOwner {
         NavigationStack { BrowseView(title: "Folders", path: "/library/sections/\(plex.library ?? "")/folder") }
-            .id(plex.library)
+            .id("folders-" + (plex.library ?? ""))
             .modifier(MiniPlayer())
             .tabItem { Label("Folders", systemImage: "folder") }
+        }
         }
         .alert(player.notice ?? "", isPresented: Binding(get: { player.notice != nil }, set: { if !$0 { player.notice = nil } })) {}
         .onChange(of: plex.revision) { Task { await load() } }
@@ -187,6 +208,11 @@ struct LibraryView: View {
             downloads.update(plex.known, plex: plex)
         } catch { self.error = "Can’t reach your server. Downloaded books still play." }
         loading = false
+        if let id = UserDefaults.standard.string(forKey: "server"), let s = try? await plex.servers().first(where: { $0.id == id }) {
+            plex.isOwner = s.owned == true
+            UserDefaults.standard.set(plex.isOwner, forKey: "owner")
+        }
+        await index()
         await player.sync(plex, books: books)
     }
 }
@@ -266,7 +292,7 @@ struct BookView: View {
                         Text(clock(Double(t.duration ?? 0) / 1000)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     }
                 }
-                    Button { inspecting = t } label: { Image(systemName: "info.circle") }.accessibilityLabel("File info")
+                    if plex.isOwner { Button { inspecting = t } label: { Image(systemName: "info.circle") }.accessibilityLabel("File info") }
                 }.buttonStyle(.borderless)
             }
         }
@@ -293,6 +319,7 @@ struct NowPlayingView: View {
     @Environment(Plex.self) private var plex
     @Environment(Player.self) private var player
     @State private var drag: Double?
+    @State private var panel: String?
     @AppStorage("skipBack") private var back = 15
     @AppStorage("skipForward") private var forward = 30
 
@@ -307,23 +334,29 @@ struct NowPlayingView: View {
                 }.multilineTextAlignment(.center).lineLimit(2)
                 VStack {
                     Slider(value: Binding(get: { drag ?? player.time }, set: { drag = $0 }), in: 0...max(player.length, 1)) { editing in
-                        if !editing, let d = drag { player.seek(d); drag = nil }
+                        if !editing, let d = drag { player.remember(); player.seek(d); drag = nil }
                     }
                     HStack {
                         Text(clock(drag ?? player.time)); Spacer(); Text("-" + clock(player.length - (drag ?? player.time)))
                     }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 HStack(spacing: 28) {
-                    control("backward.end.fill", "Previous chapter") { player.load(player.index - 1) }
+                    control("backward.end.fill", "Previous chapter") { player.remember(); player.load(player.index - 1) }
                     control("gobackward.\(back)", "Back \(back) seconds") { player.skip(-Double(back)) }
                     control(player.playing ? "pause.circle.fill" : "play.circle.fill", "Play or pause", size: 68) { player.toggle() }
                     control("goforward.\(forward)", "Forward \(forward) seconds") { player.skip(Double(forward)) }
-                    control("forward.end.fill", "Next chapter") { player.load(player.index + 1) }
+                    control("forward.end.fill", "Next chapter") { player.remember(); player.load(player.index + 1) }
                 }
                 HStack {
                     Menu("\(player.speed.formatted())× speed") {
                         ForEach([0.8, 1, 1.15, 1.25, 1.5, 1.75, 2] as [Float], id: \.self) { s in Button("\(s.formatted())×") { player.setSpeed(s) } }
                     }
+                    Spacer()
+                    AirPlayButton().frame(width: 40, height: 40)
+                    Menu {
+                        Button("Listening log", systemImage: "clock.arrow.circlepath") { panel = "log" }
+                        Button("Car mode", systemImage: "car") { panel = "car" }
+                    } label: { Image(systemName: "ellipsis.circle").font(.title2) }.accessibilityLabel("Options")
                     Spacer()
                     Menu {
                         ForEach([15, 30, 45, 60], id: \.self) { m in Button("\(m) minutes") { player.sleepAt = Date() + Double(m * 60) } }
@@ -334,7 +367,10 @@ struct NowPlayingView: View {
                 }
                 Spacer()
             }
+            .overlay(alignment: .bottom) { Label(player.output, systemImage: "hifispeaker").font(.caption).foregroundStyle(.secondary).padding(.bottom, 8) }
             .padding(28)
+            .sheet(isPresented: Binding(get: { panel == "log" }, set: { if !$0 { panel = nil } })) { LogView() }
+            .fullScreenCover(isPresented: Binding(get: { panel == "car" }, set: { if !$0 { panel = nil } })) { CarMode() }
             .background { Cover(book: book).scaledToFill().blur(radius: 80).opacity(0.35).ignoresSafeArea() }
         }
     }
