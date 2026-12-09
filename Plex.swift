@@ -11,6 +11,9 @@ struct Item: Codable, Identifiable, Hashable {
     var folder: String?
     var place: String?
     var guid: String?
+    var originallyAvailableAt: String?
+    var rating, userRating: Double?
+    var leafCount, viewedLeafCount: Int?
     var viewOffset, viewCount, lastViewedAt: Int?
     struct Tag: Codable, Hashable { let tag: String }
     // Audiobook agents store narrators as styles and series as "Series: …" moods.
@@ -225,6 +228,7 @@ struct PlexError: LocalizedError {
     var suggestions: [Series] = []
     var isOwner = UserDefaults.standard.bool(forKey: "owner")
     var searchText: [String: String] = [:]
+    var collected: Set<String> = []
     var revision = 0   // bumped after an edit so screens reload
     var known: [String: Item] = [:]   // books with their cleaned titles
     func info(_ id: String) async throws -> FileInfo? {
@@ -270,12 +274,12 @@ struct PlexError: LocalizedError {
         struct Track: Decodable { var parentRatingKey: String?; var lastViewedAt: Int? }
         struct Tracks: Decodable { var Metadata: [Track]? }
         let b: Box<Tracks> = try await get(url(base!, "/library/sections/\(library!)/all",
-            ["type": "10", "sort": "lastViewedAt:desc", "limit": "300"], token: token))
+            ["type": "10", "sort": "lastViewedAt:desc", "limit": "1000"], token: token))
         var ids: [String] = []
         for t in b.MediaContainer.Metadata ?? [] where t.lastViewedAt != nil {
             if let id = t.parentRatingKey, !ids.contains(id) { ids.append(id) }
         }
-        return Array(ids.prefix(15))
+        return Array(ids.prefix(30))
     }
     func scrobble(_ track: Item) {
         guard let base else { return }

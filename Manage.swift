@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct Doomed: Identifiable { let id = UUID(); let load: () async throws -> [Item] }
+struct Doomed: Identifiable { let id = UUID(); let name: String; let load: () async throws -> [Item] }
 
 // Lists exactly which files will go before anything is deleted.
 struct DeleteSheet: View {
@@ -26,9 +26,10 @@ struct DeleteSheet: View {
                 Button("Delete \(files.count) file\(files.count == 1 ? "" : "s")", role: .destructive) { confirming = true }
                     .buttonStyle(.borderedProminent).tint(.red).disabled(files.isEmpty || busy).padding()
             }
-            .confirmationDialog("This permanently deletes the files from your server. It can’t be undone.", isPresented: $confirming, titleVisibility: .visible) {
-                Button("Delete permanently", role: .destructive) { delete() }
-            }
+            .alert("Are you sure you want to delete \(doomed.name)?", isPresented: $confirming) {
+                Button("Delete", role: .destructive) { delete() }
+                Button("Cancel", role: .cancel) {}
+            } message: { Text("This cannot be undone.") }
         }
         .interactiveDismissDisabled(busy)
         .task {
@@ -60,13 +61,15 @@ struct FixAllView: View {
     @State private var suggestion: AudibleBook?
     @State private var status: String?
     @State private var manual: Item?
+    @State private var details: Item?
+    @State private var before = 0
 
     var body: some View {
         List {
             Toggle("Include books that already have details", isOn: $everything)
             if let book = queue.first {
                 Section("\(queue.count) to review · current") {
-                    HStack { Cover(book: book).frame(width: 64); VStack(alignment: .leading) { Text(book.title); Text(book.author).font(.caption) } }
+                    HStack { Cover(book: book).frame(width: 64); VStack(alignment: .leading) { Text(book.title); Text(book.author).font(.caption) }; Spacer(); Button { details = book } label: { Image(systemName: "info.circle") }.buttonStyle(.borderless) }
                 }
                 Section("Suggested match") {
                     if let s = suggestion {
@@ -78,14 +81,15 @@ struct FixAllView: View {
                         Button("Save this match") { save(s, book) }
                     }
                     if let status { Text(status).foregroundStyle(.secondary) }
-                    Button("Search myself") { manual = book }
+                    Button("Search myself") { before = plex.revision; manual = book }
                     Button("Skip") { queue.removeFirst() }
                 }
                 .disabled(status == "Saving…")
             } else { Text("Nothing left to review.") }
         }
         .navigationTitle("Fix matches")
-        .sheet(item: $manual) { MatchSheet(book: $0) }
+        .sheet(item: $manual, onDismiss: { if plex.revision != before && !queue.isEmpty { queue.removeFirst() } }) { MatchSheet(book: $0) }
+        .sheet(item: $details) { BookInfoView(book: $0) }
         .task(id: everything) {
             queue = plex.known.values.filter { everything || ($0.summary ?? "").isEmpty || $0.thumb == nil }
                 .sorted { $0.title < $1.title }
@@ -95,9 +99,12 @@ struct FixAllView: View {
             guard let book = queue.first else { return }
             status = "Searching…"
             let name = searchName((try? await plex.tracks(book)) ?? [])
-            let results = try? await AudibleBook.search(title: name.isEmpty ? book.title : name, author: "")
+            var results: [AudibleBook] = []
+            for source in ["Audible", "Apple Books", "Open Library"] where results.isEmpty {
+                results = (try? await AudibleBook.find(source, title: name.isEmpty ? book.title : name, author: "")) ?? []
+            }
             if Task.isCancelled { return }
-            suggestion = results?.first
+            suggestion = results.first
             status = suggestion == nil ? "No suggestion. Search yourself or skip." : nil
         }
     }

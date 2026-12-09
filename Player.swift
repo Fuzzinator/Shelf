@@ -15,6 +15,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     var notice: String?
     private var paused = false
     var queue: [Item] = []
+    var removal: Item?
     var output = AVAudioSession.sharedInstance().currentRoute.outputs.first?.portName ?? ""
     func reload() { if book != nil { load(index, at: time) } }
     private var target: Double?   // latest requested position
@@ -78,6 +79,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         let mark = marks[b.id]
         load(min(i ?? mark?.track ?? 0, t.count - 1), at: i == nil ? mark?.seconds ?? 0 : 0)
         resume()
+        save()
         Task {
             let local = Downloads.cover(b.id)
             guard let u = FileManager.default.fileExists(atPath: local.path) ? local : p.art(b), let (d, _) = try? await URLSession.shared.data(from: u),

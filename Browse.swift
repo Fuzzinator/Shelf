@@ -42,9 +42,15 @@ struct BrowseView: View {
                         Button { play(n) } label: { Label(n.fileName, systemImage: "play.circle").frame(maxWidth: .infinity, alignment: .leading) }
                         Button { inspecting = n.item } label: { Image(systemName: "info.circle") }.accessibilityLabel("File info")
                     }.buttonStyle(.borderless)
+                    .swipeActions {
+                        if plex.isOwner, let file = n.item {
+                            Button("Delete") { doomed = Doomed(name: n.fileName) { [file] } }.tint(.red)
+                            if let id = n.parentRatingKey { Button("Collect") { pick = Pick(ids: [id], name: "") } }
+                        }
+                    }
                     .contextMenu {
                         if plex.isOwner, let file = n.item {
-                            Button("Delete file", systemImage: "trash", role: .destructive) { doomed = Doomed { [file] } }
+                            Button("Delete file", systemImage: "trash", role: .destructive) { doomed = Doomed(name: n.fileName) { [file] } }
                         }
                         if let id = n.parentRatingKey {
                             Button("Add book to collection", systemImage: "square.stack") { pick = Pick(ids: [id], name: "") }
@@ -58,6 +64,12 @@ struct BrowseView: View {
                         if let item = n.item { row(item, n.title, nil) }
                         else { Label(n.title, systemImage: "folder") }
                     }
+                    .swipeActions {
+                        if plex.isOwner, n.ratingKey == nil {
+                            Button("Delete") { doomed = Doomed(name: n.title) { try await files(in: n.key) } }.tint(.red)
+                            Button("Collect") { gather(n) }
+                        }
+                    }
                     .contextMenu {
                         if n.type == "collection" { Button("Play collection", systemImage: "play.fill") { playCollection(n) } }
                         if plex.isOwner, n.type == "collection", let id = n.ratingKey {
@@ -67,7 +79,7 @@ struct BrowseView: View {
                         if n.ratingKey == nil {
                             Button("Create collection from folder", systemImage: "square.stack.badge.plus") { gather(n) }
                             if plex.isOwner {
-                                Button("Delete folder’s files", systemImage: "trash", role: .destructive) { doomed = Doomed { try await files(in: n.key) } }
+                                Button("Delete folder contents", systemImage: "trash", role: .destructive) { doomed = Doomed(name: n.title) { try await files(in: n.key) } }
                             }
                         }
                     }
@@ -83,7 +95,7 @@ struct BrowseView: View {
         .alert("Delete this collection?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { id in
             Button("Delete", role: .destructive) { change { try await plex.deleteCollection(id) } }
             Button("Cancel", role: .cancel) {}
-        } message: { _ in Text("Your books and files are not deleted.") }
+        } message: { _ in Text("Are you sure? This cannot be undone. Your books and files are not deleted.") }
         .sheet(item: $doomed) { DeleteSheet(doomed: $0) }
         .sheet(item: $pick) { CollectionSheet(ids: $0.ids, suggested: $0.name) }
         .sheet(item: $matching) { MatchSheet(book: $0) }

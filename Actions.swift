@@ -25,7 +25,7 @@ struct BookMenu: View {
         if downloads.saved[book.id] == nil {
             Button("Download", systemImage: "arrow.down.circle") { run { downloads.start(book, tracks: $0, plex: plex) } }
         } else {
-            Button("Remove download", systemImage: "trash") { downloads.remove(book.id) }
+            Button("Remove download", systemImage: "trash") { player.removal = book }
         }
         if book.folder == nil && plex.isOwner {
             Button("Create or add to collection", systemImage: "square.stack") { sheet = "collection" }
@@ -73,7 +73,7 @@ struct BookSheets: ViewModifier {
         content.sheet(isPresented: Binding(get: { sheet != nil }, set: { if !$0 { sheet = nil } })) {
             if sheet == "collection" { CollectionSheet(ids: [book.id], suggested: "") }
             else if sheet == "match" { MatchSheet(book: book) }
-            else if sheet == "delete" { DeleteSheet(doomed: Doomed { try await plex.tracks(book) }) }
+            else if sheet == "delete" { DeleteSheet(doomed: Doomed(name: book.title) { try await plex.tracks(book) }) }
             else { BookInfoView(book: book) }
         }
     }

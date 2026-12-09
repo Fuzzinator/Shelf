@@ -5,6 +5,7 @@ import SwiftUI
     @State private var player = Player()
     @State private var downloads = Downloads()
     @AppStorage("theme") private var theme = "system"
+    @AppStorage("accent") private var accent = "Plum"
     var body: some Scene {
         WindowGroup {
             Group {
@@ -12,7 +13,7 @@ import SwiftUI
             }
             .environment(plex).environment(player).environment(downloads)
             .preferredColorScheme(theme == "light" ? .light : theme == "dark" ? .dark : nil)
-            .tint(Color(red: 0.48, green: 0.36, blue: 0.78))
+            .tint(palette[accent])
         }
     }
 }
@@ -85,87 +86,30 @@ struct LibraryView: View {
     @State private var series: [Series] = []
     @State private var search = ""
     @State private var showSettings = false
+    @Environment(\.scenePhase) private var phase
     @State private var sort = "Title"
     @State private var error: String?
     @State private var loading = true
 
-    private func matches(_ b: Item) -> Bool {
-        let text = "\(b.title) \(b.author) \(b.place ?? "") \(b.summary ?? "") \(plex.searchText[b.id] ?? "")"
-        let words = search.split(separator: " ").map(String.init)
-        let key = words.filter { !["the", "of", "a", "and"].contains($0.lowercased()) }
-        return (key.isEmpty ? words : key).allSatisfy { text.localizedStandardContains($0) }
-    }
     private func index() async {
         var text = ((try? await plex.paths()) ?? [:]).mapValues { $0.first?.file ?? "" }
+        var members: Set<String> = []
         for c in (try? await plex.browse("/library/sections/\(plex.library ?? "")/collections")) ?? [] {
             for n in (try? await plex.browse(c.key)) ?? [] {
-                if let id = n.ratingKey { text[id, default: ""] += " " + c.title }
+                if let id = n.ratingKey { text[id, default: ""] += " " + c.title; members.insert(id) }
             }
         }
         plex.searchText = text
+        plex.collected = members
     }
-    private var shown: [Item] {
-        let local = downloads.saved.values.map(\.book)
-        let source = offlineOnly || books.isEmpty ? local : books
-        let found = source.filter { search.isEmpty || matches($0) }
-        return found.sorted {
-            switch sort {
-            case "Author": return ($0.author, $0.title) < ($1.author, $1.title)
-            case "Recently added": return ($0.addedAt ?? 0) > ($1.addedAt ?? 0)
-            default: return $0.title.localizedStandardCompare($1.title) == .orderedAscending
-            }
-        }
-    }
-
     var body: some View {
         TabView {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    let recent = player.marks.values
-                        .filter { books.isEmpty || plex.known[$0.book.id] != nil || $0.book.folder != nil }
-                        .sorted { $0.date > $1.date }
-                    if search.isEmpty && !recent.isEmpty {
-                        Text("Continue listening").font(.system(.title2, design: .serif, weight: .semibold))
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(alignment: .top, spacing: 16) {
-                                ForEach(recent, id: \.book.id) { m in
-                                    let b = books.first { $0.id == m.book.id } ?? m.book
-                                    tile(b, progress: m.progress, recent: true).frame(width: 160)
-                                }
-                            }.padding(.bottom, 8)
-                        }
-                        Text("All books").font(.system(.title2, design: .serif, weight: .semibold))
-                    }
-                    if loading { ProgressView().frame(maxWidth: .infinity) }
-                    if let error { Text(error); Button("Try again") { Task { await load() } } }
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 16, alignment: .top)], spacing: 22) {
-                        ForEach(shown) { tile($0) }
-                    }
-                }.padding()
-            }
-            .navigationTitle("Library")
-            .navigationDestination(for: Item.self) { BookView(book: $0) }
-            .searchable(text: $search, prompt: "Title or author")
-            .refreshable { await load() }
-            .sheet(isPresented: $showSettings) {
-                NavigationStack { SettingsView().toolbar { Button("Done") { showSettings = false } } }
-            }
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button { showSettings = true } label: { Image(systemName: "gearshape") }.accessibilityLabel("Settings")
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Toggle("Downloaded only", isOn: $offlineOnly)
-                    Picker("Sort by", selection: $sort) { ForEach(["Title", "Author", "Recently added"], id: \.self) { Text($0) } }
-                } label: { Image(systemName: "line.3.horizontal.decrease.circle") }
-                }
-            }
-            .task { await load() }
-        }
-        .modifier(MiniPlayer())
-        .tabItem { Label("Library", systemImage: "books.vertical") }
+        HomeView(settings: { showSettings = true }, reload: load)
+            .modifier(MiniPlayer())
+            .tabItem { Label("Home", systemImage: "house") }
+        LibraryTab(reload: load)
+            .modifier(MiniPlayer())
+            .tabItem { Label("Library", systemImage: "books.vertical") }
         NavigationStack { BrowseView(title: "Collections", path: "/library/sections/\(plex.library ?? "")/collections") }
             .id("collections-" + (plex.library ?? ""))
             .modifier(MiniPlayer())
@@ -178,22 +122,16 @@ struct LibraryView: View {
         }
         }
         .alert(player.notice ?? "", isPresented: Binding(get: { player.notice != nil }, set: { if !$0 { player.notice = nil } })) {}
-        .onChange(of: plex.revision) { Task { await load() } }
-    }
-    private func tile(_ b: Item, progress: Double? = nil, recent: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            NavigationLink(value: b) { Cover(book: b) }
-            NavigationLink(value: b) {
-                VStack(alignment: .leading, spacing: 6) {
-                    if let progress { ProgressView(value: progress) }
-                    Text(b.title).font(.system(.subheadline, design: .serif, weight: .semibold)).lineLimit(2)
-                    Text(b.author).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    if let place = b.place { Text(place).font(.caption2).foregroundStyle(.secondary).lineLimit(2) }
-                }.multilineTextAlignment(.leading)
-            }
+        .task { await load() }
+        .sheet(isPresented: $showSettings) {
+            NavigationStack { SettingsView().toolbar { Button("Done") { showSettings = false } } }
         }
-        .buttonStyle(.plain)
-        .modifier(BookActions(book: b, recent: recent))
+        .onChange(of: phase) { if phase == .active { Task { await player.sync(plex, books: Array(plex.known.values)) } } }
+        .alert("Remove this download?", isPresented: Binding(get: { player.removal != nil }, set: { if !$0 { player.removal = nil } }), presenting: player.removal) { b in
+            Button("Remove", role: .destructive) { downloads.remove(b.id) }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("Are you sure you want to delete the download of \($0.title)? This cannot be undone.") }
+        .onChange(of: plex.revision) { Task { await load() } }
     }
     private func load() async {
         do {
@@ -206,7 +144,7 @@ struct LibraryView: View {
             error = nil
             player.update(plex.known)
             downloads.update(plex.known, plex: plex)
-        } catch { self.error = "Can’t reach your server. Downloaded books still play." }
+        } catch { player.notice = "Can’t reach your server. Downloaded books still play." }
         loading = false
         if let id = UserDefaults.standard.string(forKey: "server"), let s = try? await plex.servers().first(where: { $0.id == id }) {
             plex.isOwner = s.owned == true
@@ -273,7 +211,7 @@ struct BookView: View {
                     ProgressView(value: p) { Text("Downloading") }
                     Button("Cancel download") { downloads.remove(book.id) }.buttonStyle(.borderless)
                 } else if downloads.saved[book.id] != nil {
-                    Button("Remove download", role: .destructive) { downloads.remove(book.id) }.buttonStyle(.borderless)
+                    Button("Remove download", role: .destructive) { player.removal = current }.buttonStyle(.borderless)
                 } else {
                     Button("Download", systemImage: "arrow.down.circle") { downloads.start(book, tracks: tracks, plex: plex) }
                         .buttonStyle(.borderless).disabled(tracks.isEmpty)

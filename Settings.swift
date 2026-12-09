@@ -39,6 +39,9 @@ struct SettingsView: View {
     @AppStorage("skipForward") private var forward = 30
     @AppStorage("rewind") private var rewind = 0
     @AppStorage("syncProgress") private var sync = true
+    @AppStorage("accent") private var accent = "Plum"
+    @AppStorage("highlight") private var highlight = "Orange"
+    @AppStorage("coverSize") private var coverSize = 150.0
     @AppStorage("boost") private var boost = 1.0
     @AppStorage("level") private var level = false
     @AppStorage("spatial") private var spatial = false
@@ -59,6 +62,11 @@ struct SettingsView: View {
                 Picker("Theme", selection: $theme) {
                     Text("Match system").tag("system"); Text("Light").tag("light"); Text("Dark").tag("dark")
                 }
+            }
+            Section("Customize") {
+                Picker("Accent color", selection: $accent) { ForEach(palette.keys.sorted(), id: \.self) { Text($0) } }
+                Picker("Secondary color", selection: $highlight) { ForEach(palette.keys.sorted(), id: \.self) { Text($0) } }
+                Picker("Cover size", selection: $coverSize) { Text("Small").tag(100.0); Text("Medium").tag(150.0); Text("Large").tag(220.0) }
             }
             Section("Mobile data") {
                 Toggle("Stream on mobile data", isOn: $cellStream)
