@@ -126,12 +126,18 @@ struct LibraryView: View {
             .id(resets[1])
             .modifier(MiniPlayer())
             .tabItem { Label("Library", systemImage: "books.vertical") }
-        NavigationStack { BrowseView(title: "Collections", path: "/library/sections/\(plex.library ?? "")/collections", showDownloads: true) }
+        NavigationStack {
+            BrowseView(title: "Collections", path: "/library/sections/\(plex.library ?? "")/collections", showDownloads: true)
+                .navigationDestination(for: Item.self) { BookView(book: $0) }
+        }
             .id("collections-\(plex.library ?? "")-\(resets[2])")
             .modifier(MiniPlayer())
             .tabItem { Label("Collections", systemImage: "square.stack") }
         if plex.isOwner {
-        NavigationStack { BrowseView(title: "Folders", path: "/library/sections/\(plex.library ?? "")/folder") }
+        NavigationStack {
+            BrowseView(title: "Folders", path: "/library/sections/\(plex.library ?? "")/folder")
+                .navigationDestination(for: Item.self) { BookView(book: $0) }
+        }
             .id("folders-\(plex.library ?? "")-\(resets[3])")
             .modifier(MiniPlayer())
             .tabItem { Label("Folders", systemImage: "folder") }

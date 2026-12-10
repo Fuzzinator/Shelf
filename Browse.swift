@@ -4,7 +4,7 @@ import SwiftUI
 struct Node: Decodable, Identifiable {
     let key, title: String
     var ratingKey, type, parentTitle, parentRatingKey, thumb: String?
-    var duration: Int?
+    var duration, childCount: Int?
     var Media: [Item.Medium]?
     var id: String { key }
     var item: Item? {
@@ -32,10 +32,77 @@ struct BrowseView: View {
         path.hasPrefix("/library/collections/") ? path.split(separator: "/").dropFirst(2).first.map(String.init) : nil
     }
 
+    private var shownNodes: [Node] {
+        nodes.filter { search.isEmpty || $0.title.localizedStandardContains(search) || $0.fileName.localizedStandardContains(search) }
+    }
+    // Collections and the books in a collection show as squares, like the library. Folders stay a list.
+    private var tiles: Bool { !nodes.isEmpty && nodes.allSatisfy { $0.type == "album" || $0.type == "collection" } }
+
     var body: some View {
+        Group { if tiles { grid } else { list } }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(showDownloads || title == "Folders" ? .large : .inline)
+        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
+        .toolbar { if showDownloads { NavigationLink { DownloadsView(list: false, onlyCollected: true) } label: { DownloadBadge() } } }
+        .alert("Rename collection", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { c in
+            TextField("Name", text: $newName)
+            Button("Save") { change { try await plex.renameCollection(c.ratingKey ?? "", to: newName) } }
+            Button("Cancel", role: .cancel) {}
+        }
+        .alert("Delete this collection?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { id in
+            Button("Delete", role: .destructive) { change { try await plex.deleteCollection(id) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in Text("Are you sure? This cannot be undone. Your books and files are not deleted.") }
+        .sheet(item: $doomed) { DeleteSheet(doomed: $0) }
+        .sheet(item: $pick) { CollectionSheet(ids: $0.ids, suggested: $0.name) }
+        .sheet(item: $matching) { MatchSheet(book: $0) }
+        .sheet(item: $inspecting) { InfoView(track: $0) }
+        .task(id: plex.revision) {
+            do { nodes = try await plex.browse(path); status = nodes.isEmpty ? "Nothing here yet." : nil }
+            catch { status = "Couldn’t load this. Go back and try again." }
+        }
+    }
+
+    private var grid: some View {
+        ScrollView {
+            if shownNodes.isEmpty { Text("No matches.").foregroundStyle(.secondary).padding(.top, 80) }
+            TileGrid(items: shownNodes) { n in tile(n) }.padding()
+        }
+    }
+    @ViewBuilder private func tile(_ n: Node) -> some View {
+        if n.type == "album", let book = n.ratingKey.flatMap({ plex.known[$0] }) ?? n.item {
+            BookTile(book: book, collection: collectionID)
+        } else {
+            NavigationLink { BrowseView(title: n.title, path: n.key) } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let item = n.item { Cover(book: item) }
+                    else { Color.secondary.opacity(0.15).aspectRatio(1, contentMode: .fit).clipShape(RoundedRectangle(cornerRadius: 8)) }
+                    Text(n.title).font(.system(.subheadline, design: .serif, weight: .semibold)).lineLimit(2)
+                    if let c = n.childCount { Text(c == 1 ? "1 book" : "\(c) books").font(.caption).foregroundStyle(.secondary) }
+                }.multilineTextAlignment(.leading)
+            }
+            .buttonStyle(.plain)
+            .contextMenu { menu(n) }
+        }
+    }
+    @ViewBuilder private func menu(_ n: Node) -> some View {
+        if n.type == "collection" { Button("Play collection", systemImage: "play.fill") { playCollection(n) } }
+        if plex.isOwner, n.type == "collection", let id = n.ratingKey {
+            Button("Rename", systemImage: "pencil") { newName = n.title; renaming = n }
+            Button("Delete collection", systemImage: "trash", role: .destructive) { deleting = id }
+        }
+        if n.ratingKey == nil {
+            Button("Create collection from folder", systemImage: "square.stack.badge.plus") { gather(n) }
+            if plex.isOwner {
+                Button("Delete folder contents", systemImage: "trash", role: .destructive) { doomed = Doomed(name: n.title) { try await files(in: n.key) } }
+            }
+        }
+    }
+
+    private var list: some View {
         List {
             if let status { Text(status).foregroundStyle(.secondary) }
-            ForEach(nodes.filter { search.isEmpty || $0.title.localizedStandardContains(search) || $0.fileName.localizedStandardContains(search) }) { n in
+            ForEach(shownNodes) { n in
                 if n.type == "album", let book = n.ratingKey.flatMap({ plex.known[$0] }) ?? n.item {
                     NavigationLink { BookView(book: book) } label: { row(book, book.title, n.parentTitle) }
                         .modifier(BookActions(book: book, collection: collectionID))
@@ -72,43 +139,11 @@ struct BrowseView: View {
                             Button("Collect") { gather(n) }
                         }
                     }
-                    .contextMenu {
-                        if n.type == "collection" { Button("Play collection", systemImage: "play.fill") { playCollection(n) } }
-                        if plex.isOwner, n.type == "collection", let id = n.ratingKey {
-                            Button("Rename", systemImage: "pencil") { newName = n.title; renaming = n }
-                            Button("Delete collection", systemImage: "trash", role: .destructive) { deleting = id }
-                        }
-                        if n.ratingKey == nil {
-                            Button("Create collection from folder", systemImage: "square.stack.badge.plus") { gather(n) }
-                            if plex.isOwner {
-                                Button("Delete folder contents", systemImage: "trash", role: .destructive) { doomed = Doomed(name: n.title) { try await files(in: n.key) } }
-                            }
-                        }
-                    }
+                    .contextMenu { menu(n) }
                 }
             }
         }
-        .listStyle(.plain).navigationTitle(title)
-        .navigationBarTitleDisplayMode(showDownloads || title == "Folders" ? .large : .inline)
-        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
-        .toolbar { if showDownloads { NavigationLink { DownloadsView(list: true, onlyCollected: true) } label: { DownloadBadge() } } }
-        .alert("Rename collection", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { c in
-            TextField("Name", text: $newName)
-            Button("Save") { change { try await plex.renameCollection(c.ratingKey ?? "", to: newName) } }
-            Button("Cancel", role: .cancel) {}
-        }
-        .alert("Delete this collection?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { id in
-            Button("Delete", role: .destructive) { change { try await plex.deleteCollection(id) } }
-            Button("Cancel", role: .cancel) {}
-        } message: { _ in Text("Are you sure? This cannot be undone. Your books and files are not deleted.") }
-        .sheet(item: $doomed) { DeleteSheet(doomed: $0) }
-        .sheet(item: $pick) { CollectionSheet(ids: $0.ids, suggested: $0.name) }
-        .sheet(item: $matching) { MatchSheet(book: $0) }
-        .sheet(item: $inspecting) { InfoView(track: $0) }
-        .task(id: plex.revision) {
-            do { nodes = try await plex.browse(path); status = nodes.isEmpty ? "Nothing here yet." : nil }
-            catch { status = "Couldn’t load this. Go back and try again." }
-        }
+        .listStyle(.plain)
     }
     private func row(_ item: Item, _ name: String, _ detail: String?) -> some View {
         HStack(spacing: 12) {

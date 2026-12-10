@@ -137,6 +137,7 @@ struct BookTile: View {
     @Environment(Player.self) private var player
     let book: Item
     var recent = false
+    var collection: String? = nil   // set inside a collection, for "Remove from collection"
     var body: some View {
         NavigationLink(value: book) {
             VStack(alignment: .leading, spacing: 6) {
@@ -148,18 +149,53 @@ struct BookTile: View {
             }.multilineTextAlignment(.leading)
         }
         .buttonStyle(.plain)
-        .modifier(BookActions(book: book, recent: recent))
+        .modifier(BookActions(book: book, recent: recent, collection: collection))
     }
 }
 
 struct BookGrid: View {
-    @AppStorage("coverSize") private var size = 150.0
     let books: [Item]
+    var collection: String? = nil
+    var jump: String? = nil   // a book id to scroll to
     var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: size), spacing: 16, alignment: .top)], spacing: 22) {
-            ForEach(books) { BookTile(book: $0) }
+        TileGrid(items: books, jump: jump) { BookTile(book: $0, collection: collection) }
+    }
+}
+
+// Squares in rows that fill the width; the Cover size setting decides how many fit across.
+// Built from rows rather than LazyVGrid so that jumping to an item lands on it reliably.
+struct TileGrid<Element: Identifiable, Tile: View>: View where Element.ID == String {
+    @AppStorage("coverSize") private var size = 150.0
+    let items: [Element]
+    var jump: String? = nil
+    @ViewBuilder let tile: (Element) -> Tile
+    @State private var width = 0.0
+    private let gap = 16.0
+
+    struct Row: Identifiable { let id: String; let items: [Element] }
+
+    var body: some View {
+        let cols = max(1, Int((width + gap) / (size + gap)))
+        let side = max((width - gap * Double(cols - 1)) / Double(cols), 1)
+        let rows: [Row] = width <= 0 ? [] : stride(from: 0, to: items.count, by: cols).map {
+            let slice = Array(items[$0 ..< min($0 + cols, items.count)])
+            return Row(id: slice[0].id, items: slice)
         }
-        .scrollTargetLayout()
+        ScrollViewReader { proxy in
+            LazyVStack(alignment: .leading, spacing: 22) {
+                ForEach(rows) { row in
+                    HStack(alignment: .top, spacing: gap) {
+                        ForEach(row.items) { tile($0).frame(width: side) }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .onGeometryChange(for: Double.self) { $0.size.width } action: { width = $0 }
+            .onChange(of: jump) {
+                guard let jump, let i = items.firstIndex(where: { $0.id == jump }) else { return }
+                proxy.scrollTo(items[i / cols * cols].id, anchor: .top)   // the row holding that item
+            }
+        }
     }
 }
 
@@ -168,6 +204,7 @@ struct HomeView: View {
     @Environment(Player.self) private var player
     @Environment(Downloads.self) private var downloads
     @AppStorage("homeHidden") private var hidden = ""
+    @AppStorage("coverSize") private var size = 150.0
     @State private var search = ""
     let settings: () -> Void
     let reload: () async -> Void
@@ -199,7 +236,7 @@ struct HomeView: View {
                                 Text(name).font(.system(.title2, design: .serif, weight: .semibold))
                                 ScrollView(.horizontal, showsIndicators: false) {
                                     LazyHStack(alignment: .top, spacing: 16) {
-                                        ForEach(list) { BookTile(book: $0, recent: name == names[0]).frame(width: 150) }
+                                        ForEach(list) { BookTile(book: $0, recent: name == names[0]).frame(width: size) }
                                     }
                                 }
                             }
@@ -234,6 +271,8 @@ struct LibraryTab: View {
     @AppStorage("sort") private var sort = "Title"
     @AppStorage("filter") private var filter = "All"
     @State private var search = ""
+    @State private var jump: String?
+    @State private var letter: String?   // shown big in the middle while scrubbing
     let reload: () async -> Void
 
     private var shown: [Item] {
@@ -262,19 +301,25 @@ struct LibraryTab: View {
     var body: some View {
         NavigationStack {
             let list = shown
-            ScrollViewReader { proxy in
-                ScrollView {
-                    if list.isEmpty { Text("No books to show.").foregroundStyle(.secondary).padding(.top, 80) }
-                    BookGrid(books: list).padding().padding(.trailing, 14)
-                }
-                .overlay(alignment: .trailing) {
-                    if sort == "Title" || sort == "Author" {
-                        Scrubber { letter in
-                            if let id = target(letter, list) { proxy.scrollTo(id, anchor: .top) }
-                        }
-                    }
+            ScrollView {
+                if list.isEmpty { Text("No books to show.").foregroundStyle(.secondary).padding(.top, 80) }
+                BookGrid(books: list, jump: jump).padding().padding(.trailing, 14)
+            }
+            .overlay(alignment: .trailing) {
+                if sort == "Title" || sort == "Author" {
+                    Scrubber(pick: { l in letter = l; jump = target(l, list) }, end: { letter = nil; jump = nil })
                 }
             }
+            .overlay {
+                if let letter {
+                    Text(letter).font(.system(size: 44, weight: .bold, design: .rounded)).foregroundStyle(.tint)
+                        .frame(width: 84, height: 84)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+                        .transition(.opacity.combined(with: .scale(scale: 0.8)))
+                        .allowsHitTesting(false)
+                }
+            }
+            .animation(.easeOut(duration: 0.15), value: letter)
             .navigationTitle("Library")
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search books")
             .navigationDestination(for: Item.self) { BookView(book: $0) }
@@ -294,7 +339,7 @@ struct LibraryTab: View {
             let name = (sort == "Author" ? b.author : b.title).folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil).uppercased()
             return name.first { $0.isLetter || $0.isNumber }
         }
-        if letter == "#" { return list.first?.id }
+        if letter == "#" { return (list.first { b in initial(b).map { !$0.isLetter } ?? true } ?? list.first)?.id }
         let want = Character(letter)
         return (list.first { b in initial(b).map { $0.isLetter && $0 >= want } ?? false } ?? list.last)?.id
     }
@@ -303,21 +348,28 @@ struct LibraryTab: View {
 // Touch or drag along the letters to jump through the list.
 struct Scrubber: View {
     let pick: (String) -> Void
-    @State private var last = -1
+    let end: () -> Void
+    @State private var active: Int?
     private let tick = UISelectionFeedbackGenerator()
     private let letters = "#ABCDEFGHIJKLMNOPQRSTUVWXYZ".map(String.init)
     var body: some View {
         GeometryReader { geo in
             VStack(spacing: 0) {
-                ForEach(letters, id: \.self) { Text($0).font(.caption2.bold()).frame(maxHeight: .infinity) }
+                ForEach(letters.indices, id: \.self) { i in
+                    Text(letters[i]).font(.caption2.bold())
+                        .foregroundStyle(i == active ? AnyShapeStyle(TintShapeStyle.tint) : AnyShapeStyle(HierarchicalShapeStyle.primary))
+                        .scaleEffect(i == active ? 1.6 : 1)
+                        .frame(maxHeight: .infinity)
+                }
             }
             .frame(width: 24).contentShape(Rectangle())
+            .animation(.easeOut(duration: 0.1), value: active)
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { g in
                     let i = min(max(Int(g.location.y / (geo.size.height / Double(letters.count))), 0), letters.count - 1)
-                    if i != last { last = i; tick.selectionChanged(); pick(letters[i]) }
+                    if i != active { active = i; tick.selectionChanged(); pick(letters[i]) }
                 }
-                .onEnded { _ in last = -1 })
+                .onEnded { _ in active = nil; end() })
         }
         .frame(width: 24).padding(.vertical, 100)
     }
