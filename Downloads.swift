@@ -12,7 +12,8 @@ struct Failure: Identifiable { let book: Item; let tracks: [Item]; let message: 
     private var jobs: [String: Task<Void, Never>] = [:]
     static weak var current: Downloads?   // lets the player find saved track lists
 
-    nonisolated static var root: URL { URL.applicationSupportDirectory.appending(path: "Books") }
+    nonisolated static var store: URL { URL.applicationSupportDirectory.appending(path: "Books") }   // every server
+    nonisolated static var root: URL { Scope.server.isEmpty ? store : store.appending(path: "servers/\(Scope.server)") }
     nonisolated static func folder(_ id: String) -> URL { root.appending(path: id) }
     nonisolated static func cover(_ id: String) -> URL { folder(id).appending(path: "cover.jpg") }
     nonisolated static func file(_ book: String, _ track: Item) -> URL {
@@ -26,9 +27,7 @@ struct Failure: Identifiable { let book: Item; let tracks: [Item]; let message: 
         [file(book, track), small(book, track)].first { FileManager.default.fileExists(atPath: $0.path) }
     }
     init() {
-        if let d = try? Data(contentsOf: Self.root.appending(path: "index.json")) {
-            saved = (try? JSONDecoder().decode([String: SavedBook].self, from: d)) ?? [:]
-        }
+        load()
         Downloads.current = self
         NotificationCenter.default.addObserver(forName: .bookFinished, object: nil, queue: .main) { [weak self] note in
             guard let id = note.object as? String else { return }
@@ -124,8 +123,17 @@ struct Failure: Identifiable { let book: Item; let tracks: [Item]; let message: 
         try? FileManager.default.removeItem(at: Self.folder(id))
         saved[id] = nil; persist()
     }
+    // Reads the downloads of the current server (after switching servers too).
+    func load() {
+        saved = (try? Data(contentsOf: Self.root.appending(path: "index.json")))
+            .flatMap { try? JSONDecoder().decode([String: SavedBook].self, from: $0) } ?? [:]
+        progress = [:]; active = [:]; failed = [:]
+    }
+    // Stops every download in progress; their partial files are kept for a retry.
+    func stopAll() { jobs.values.forEach { $0.cancel() }; jobs = [:]; progress = [:]; active = [:] }
     func removeAll() { Set(saved.keys).union(jobs.keys).forEach { remove($0) } }
     private func persist() {
+        try? FileManager.default.createDirectory(at: Self.root, withIntermediateDirectories: true)
         try? JSONEncoder().encode(saved).write(to: Self.root.appending(path: "index.json"), options: .atomic)
     }
 }

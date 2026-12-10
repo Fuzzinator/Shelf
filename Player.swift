@@ -16,7 +16,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     private var paused = false
     var queue: [Item] = []
     var removal: Item?
-    var finishedIDs = Set(Prefs.d.stringArray(forKey: "finished") ?? [])
+    var finishedIDs = Set(Prefs.d.stringArray(forKey: Scope.key("finished")) ?? [])
     func finished(_ b: Item) -> Bool {
         if finishedIDs.contains(b.id) { return true }
         if let m = marks[b.id] {
@@ -28,7 +28,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     }
     func setFinished(_ id: String, _ done: Bool) {
         if done { finishedIDs.insert(id) } else { finishedIDs.remove(id) }
-        Prefs.d.set(Array(finishedIDs), forKey: "finished")
+        Prefs.d.set(Array(finishedIDs), forKey: Scope.key("finished"))
     }
     var output = AVAudioSession.sharedInstance().currentRoute.outputs.first?.portName ?? ""
     func reload() { if book != nil { load(index, at: time) } }
@@ -36,7 +36,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     private var seeking = false
     private var generation = 0
     var sleepAt: Date?
-    var marks: [String: Bookmark] = (UserDefaults.standard.data(forKey: "marks"))
+    var marks: [String: Bookmark] = (UserDefaults.standard.data(forKey: Scope.key("marks")))
         .flatMap { try? JSONDecoder().decode([String: Bookmark].self, from: $0) } ?? [:]
     private let av = AVPlayer()
     private var plex: Plex?
@@ -202,7 +202,13 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         marks[book.id] = Bookmark(book: book, track: index, seconds: time, progress: total > 0 ? min(done / total, 1) : 0, date: Date(), length: total)
         persist()
     }
-    func persist() { UserDefaults.standard.set(try? JSONEncoder().encode(marks), forKey: "marks") }
+    func persist() { UserDefaults.standard.set(try? JSONEncoder().encode(marks), forKey: Scope.key("marks")) }
+    // After switching servers: that server's positions and finished books.
+    func loadSaved() {
+        marks = UserDefaults.standard.data(forKey: Scope.key("marks")).flatMap { try? JSONDecoder().decode([String: Bookmark].self, from: $0) } ?? [:]
+        finishedIDs = Set(Prefs.d.stringArray(forKey: Scope.key("finished")) ?? [])
+        queue = []
+    }
     private func nowPlaying() {
         guard let book, tracks.indices.contains(index) else { return }
         let c = MPRemoteCommandCenter.shared()

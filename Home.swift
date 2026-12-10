@@ -292,11 +292,17 @@ struct HomeView: View {
                 }.padding()
             }
             .navigationTitle("Home")
+            .toolbarTitleMenu { if plex.sources.count > 1 { SourceMenu() } }
             .navigationDestination(for: Item.self) { BookView(book: $0) }
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search books")
             .refreshable { await reload() }
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { Button(action: settings) { Image(systemName: "gearshape") } }
+                ToolbarItemGroup(placement: .topBarLeading) {
+                    Button(action: settings) { Image(systemName: "gearshape") }
+                    if plex.sources.count > 1 {
+                        Menu { SourceMenu() } label: { Image(systemName: "books.vertical.circle") }.accessibilityLabel("Switch library")
+                    }
+                }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     NavigationLink { DownloadsView(list: false) } label: { DownloadBadge() }.accessibilityLabel("Downloads")
                     Menu {
@@ -372,13 +378,15 @@ struct LibraryTab: View {
                 }
             }
             .animation(.easeOut(duration: 0.15), value: letter)
-            .navigationTitle("Library")
+            .navigationTitle(plex.sources.count > 1 ? plex.current?.libraryTitle ?? "Library" : "Library")
+            .toolbarTitleMenu { if plex.sources.count > 1 { SourceMenu() } }
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search books")
             .navigationDestination(for: Item.self) { BookView(book: $0) }
             .refreshable { await reload() }
             .toolbar {
                 NavigationLink { DownloadsView(list: false) } label: { DownloadBadge() }
                 Menu {
+                    if plex.sources.count > 1 { Menu("Switch library", systemImage: "books.vertical.circle") { SourceMenu() } }
                     LayoutPicker(layout: $layout)
                     Picker("Sort by", selection: $sort) { ForEach(["Title", "Author", "Recently added", "Release date", "Rating"], id: \.self) { Text($0) } }
                     Picker("Show", selection: $filter) { ForEach(["All", "In progress", "Not started", "Unfinished", "Finished", "Downloaded", "Not in a collection"], id: \.self) { Text($0) } }

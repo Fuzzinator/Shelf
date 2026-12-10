@@ -48,11 +48,11 @@ struct SettingsView: View {
     @AppStorage("spatial") private var spatial = false
     @AppStorage("downloadQuality") private var downloadQuality = 0
     @AppStorage("removeFinished") private var removeFinished = false
-    @State private var libraries: [Library] = []
+    @State private var adding = false
     @State private var confirm: String?
 
     private var used: String {
-        let files = FileManager.default.enumerator(at: Downloads.root, includingPropertiesForKeys: [.fileSizeKey])
+        let files = FileManager.default.enumerator(at: Downloads.store, includingPropertiesForKeys: [.fileSizeKey])
         var total = 0
         while let url = files?.nextObject() as? URL { total += (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0 }
         return Int64(total).formatted(.byteCount(style: .file))
@@ -112,26 +112,32 @@ struct SettingsView: View {
                      ? "Downloads are an exact copy of the file on your server."
                      : "Your Plex server converts each file to a smaller MP3 while downloading. At \(downloadQuality) kbps, an hour of audio is about \(downloadQuality * 450 / 1000) MB. Applies to new downloads; books already downloaded keep their current version.")
             }
-            Section("Server") {
-                ForEach(libraries) { l in
-                    Button {
-                        guard l.id != plex.library else { return }
-                        player.stop(); plex.choose(l); plex.revision += 1
-                    } label: {
+            Section {
+                ForEach(plex.sources) { s in
+                    Button { switchLibrary(to: s, plex: plex, player: player, downloads: downloads) } label: {
                         HStack {
-                            Text(l.title).foregroundStyle(.primary); Spacer()
-                            if l.id == plex.library { Image(systemName: "checkmark") }
+                            VStack(alignment: .leading) {
+                                Text(s.libraryTitle).foregroundStyle(.primary)
+                                Text(s.serverName).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if s.id == plex.sourceID { Image(systemName: "checkmark") }
                         }
                     }
+                    .swipeActions { if s.id != plex.sourceID { Button("Remove", role: .destructive) { plex.sources.removeAll { $0.id == s.id } } } }
                 }
+                Button("Add a library or server") { adding = true }
+            } header: { Text("Libraries") } footer: {
+                Text("Each server keeps its own listening positions and downloads on this phone. Swipe left to remove a library; its downloads stay in case you add it again.")
+            }
+            Section("Account") {
                 Button("Refresh library") { plex.revision += 1 }
-                Button("Change server") { confirm = "Change server" }
                 Button("Sign out", role: .destructive) { confirm = "Sign out" }
             }
         }
         .navigationTitle("Settings")
         .tint(palette[accent])
-        .task { libraries = (try? await plex.libraries()) ?? [] }
+        .sheet(isPresented: $adding) { AddSourceView() }
         .confirmationDialog(confirm ?? "", isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }),
                             titleVisibility: .visible, presenting: confirm) { action in
             Button(action, role: .destructive) { run(action) }
@@ -150,3 +156,18 @@ struct AccentRefresh: ViewModifier {
     func body(content: Content) -> some View { content.id(accent) }
 }
 extension View { func accentRefresh() -> some View { modifier(AccentRefresh()) } }
+
+// Plex book ids are only unique within one server, so everything saved per book (positions, finished marks,
+// listen logs, downloads) is kept apart per server. The first server keeps the original names, so nothing
+// saved before multi-server support moves.
+enum Scope {
+    static var server = name(for: UserDefaults.standard.string(forKey: "server") ?? "")   // "" for the first server
+    static func name(for serverID: String) -> String {
+        guard !serverID.isEmpty else { return "" }
+        let first = UserDefaults.standard.string(forKey: "firstServer") ?? {
+            UserDefaults.standard.set(serverID, forKey: "firstServer"); return serverID
+        }()
+        return serverID == first ? "" : String(serverID.prefix(16))
+    }
+    static func key(_ k: String) -> String { server.isEmpty ? k : "\(k)@\(server)" }
+}

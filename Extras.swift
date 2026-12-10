@@ -86,7 +86,7 @@ struct Spot: Codable, Hashable { let track: Int; let seconds: Double; let date: 
 
 extension Player {
     var log: [Spot] {
-        guard let id = book?.id, let d = Prefs.d.data(forKey: "log-" + id) else { return [] }
+        guard let id = book?.id, let d = Prefs.d.data(forKey: Scope.key("log-" + id)) else { return [] }
         return (try? JSONDecoder().decode([Spot].self, from: d)) ?? []
     }
     // started: the book began playing (not a resume of the same book after pausing). Always logged.
@@ -97,7 +97,7 @@ extension Player {
             if let last = log.first, last.track == index, abs(last.seconds - time) < 20 { return }
         }
         let spots = Array(([Spot(track: index, seconds: time, date: Date(), started: started ? true : nil)] + log).prefix(50))
-        Prefs.d.set(try? JSONEncoder().encode(spots), forKey: "log-" + id)
+        Prefs.d.set(try? JSONEncoder().encode(spots), forKey: Scope.key("log-" + id))
     }
 }
 

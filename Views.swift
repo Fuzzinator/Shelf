@@ -148,8 +148,9 @@ struct LibraryView: View {
             .tag(3)
         }
         }
+        .id(plex.sourceID)   // a different library starts every tab fresh
         .alert(player.notice ?? "", isPresented: Binding(get: { player.notice != nil }, set: { if !$0 { player.notice = nil } })) {}
-        .task { await load() }
+        .task(id: plex.sourceID) { books = []; series = []; loading = true; await load() }
         .sheet(isPresented: $showSettings) {
             NavigationStack { SettingsView().toolbar { Button("Done") { showSettings = false } } }.tint(palette[accent])
         }
@@ -176,10 +177,12 @@ struct LibraryView: View {
             downloads.update(plex.known, plex: plex)
         } catch { player.notice = "Can’t reach your server. Downloaded books still play." }
         loading = false
-        if let id = UserDefaults.standard.string(forKey: "server"), let s = try? await plex.servers().first(where: { $0.id == id }) {
+        if let s = try? await plex.servers().first(where: { $0.id == plex.server }) {
             plex.isOwner = s.owned == true
             UserDefaults.standard.set(plex.isOwner, forKey: "owner")
+            UserDefaults.standard.set(s.name, forKey: "serverName")
         }
+        plex.remember(title: try? await plex.libraries().first { $0.id == plex.library }?.title)
         await index(paths)
         await player.sync(plex, books: books, force: true)
     }
@@ -353,4 +356,109 @@ struct NowPlayingView: View {
 
 func clock(_ s: Double) -> String {
     Duration.seconds(max(s, 0)).formatted(.time(pattern: s >= 3600 ? .hourMinuteSecond : .minuteSecond))
+}
+
+// Switches to another added library. A different server also has its own positions and downloads,
+// so playback and downloads in progress stop first.
+@MainActor func switchLibrary(to s: Source, plex: Plex, player: Player, downloads: Downloads) {
+    guard s.id != plex.sourceID else { return }
+    let newServer = s.server != plex.server
+    if newServer { player.stop(); downloads.stopAll() }
+    plex.use(s)
+    if newServer { player.loadSaved(); downloads.load() }
+}
+
+// The added libraries, grouped by server, for a menu.
+struct SourceMenu: View {
+    @Environment(Plex.self) private var plex
+    @Environment(Player.self) private var player
+    @Environment(Downloads.self) private var downloads
+    var body: some View {
+        ForEach(plex.serverGroups, id: \.self) { server in
+            Section(plex.sources.first { $0.server == server }?.serverName ?? "") {
+                ForEach(plex.sources.filter { $0.server == server }) { s in
+                    Button { switchLibrary(to: s, plex: plex, player: player, downloads: downloads) } label: {
+                        if s.id == plex.sourceID { Label(s.libraryTitle, systemImage: "checkmark") } else { Text(s.libraryTitle) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Adds a library from any server you can reach, then switches to it.
+struct AddSourceView: View {
+    @Environment(Plex.self) private var plex
+    @Environment(Player.self) private var player
+    @Environment(Downloads.self) private var downloads
+    @Environment(\.dismiss) private var dismiss
+    @State private var servers: [Server] = []
+    @State private var picked: Server?
+    @State private var address: (URL, String)?
+    @State private var libraries: [Library] = []
+    @State private var busy = false
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let picked {
+                    Section("Libraries on \(picked.name)") {
+                        if libraries.isEmpty && !busy { Text("No music libraries on this server.").foregroundStyle(.secondary) }
+                        ForEach(libraries) { l in
+                            let added = plex.sources.contains { $0.server == picked.id && $0.library == l.id }
+                            Button { add(l, on: picked) } label: {
+                                HStack {
+                                    Text(l.title).foregroundStyle(added ? .secondary : .primary); Spacer()
+                                    if added { Text("Added").font(.caption).foregroundStyle(.secondary) }
+                                }
+                            }.disabled(added)
+                        }
+                    }
+                    Button("Choose another server") { self.picked = nil; libraries = []; address = nil }
+                } else {
+                    Section("Choose a server") {
+                        ForEach(servers) { s in
+                            Button { open(s) } label: {
+                                HStack {
+                                    Text(s.name).foregroundStyle(.primary); Spacer()
+                                    if s.id == plex.server { Text("Current").font(.caption).foregroundStyle(.secondary) }
+                                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                                }
+                            }
+                        }
+                        if servers.isEmpty && !busy { Text("No servers found on your Plex account.").foregroundStyle(.secondary) }
+                    }
+                }
+                if busy { ProgressView() }
+                if let error { Text(error).foregroundStyle(.red) }
+            }
+            .navigationTitle("Add a library")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Cancel") { dismiss() } }
+            .task { run { servers = try await plex.servers() } }
+        }
+    }
+    private func open(_ s: Server) {
+        run {
+            let found = try await plex.reach(s)
+            libraries = try await plex.libraries(at: found.0, token: found.1)
+            address = found; picked = s
+        }
+    }
+    private func add(_ l: Library, on s: Server) {
+        guard let address else { return }
+        let source = Source(server: s.id, serverName: s.name, library: l.id, libraryTitle: l.title,
+                            base: address.0, token: address.1, owned: s.owned == true)
+        plex.sources.append(source)
+        switchLibrary(to: source, plex: plex, player: player, downloads: downloads)
+        dismiss()
+    }
+    private func run(_ work: @escaping () async throws -> Void) {
+        Task {
+            busy = true; error = nil
+            do { try await work() } catch { self.error = "Couldn’t reach that server. \(error.localizedDescription)" }
+            busy = false
+        }
+    }
 }

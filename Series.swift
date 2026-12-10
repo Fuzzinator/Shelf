@@ -9,16 +9,36 @@ struct Series: Identifiable {
     // Finds a two-digit number at the start or end of a name. 10 and up only count
     // when `loose` is set, so titles like "Catch-22" are left alone.
     static func split(_ text: String, loose: Bool = false) -> (title: String, number: Int?) {
-        let patterns = [#/^[\[(#]?(\d{2})[\])]?[\s._:–-]+/#,
-                        #/(?i)[\s,._:–-]+(?:(?:book|vol\.?|volume)\s*)?[\[(#]?(\d{2})[\])]?$/#]
-        for p in patterns {
-            guard let m = text.firstMatch(of: p), loose || m.1.hasPrefix("0") else { continue }
-            var rest = text
-            rest.removeSubrange(m.range)
-            if !rest.isEmpty { return (rest, Int(m.1)) }
+    let patterns = [
+        // Number at the beginning: 04 - The Raptor
+        #/^[\[(#]?(\d{2}(?:\.\d+)?)[\])]?[\s._:–-]+/#,
+
+        // Number in the middle: Dragon Blood 04 - The Raptor
+        #/(?i)[\s._:–-]+(\d{2}(?:\.\d+)?)[\s._:–-]+/#,
+
+        // Number at the end: The Raptor 04
+        #/(?i)[\s,._:–-]+(?:(?:book|vol\.?|volume)\s*)?[\[(#]?(\d{2}(?:\.\d+)?)[\])]?$/#
+    ]
+
+    for p in patterns {
+        guard let m = text.firstMatch(of: p),
+              loose || m.1.hasPrefix("0") else { continue }
+
+        var rest = text
+        rest.replaceSubrange(m.range, with: " ")
+        rest = rest.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Keep the existing Int-based numbering model.
+        // Decimal numbers use their whole-number portion for now.
+        let number = Int(m.1.split(separator: ".").first ?? "")
+
+        if !rest.isEmpty, let number {
+            return (rest, number)
         }
-        return (text, nil)
     }
+
+    return (text, nil)
+}
 
     // What is left of a name once the series name and book number are taken off.
     static func trim(_ text: String, series: String) -> String? {
@@ -72,8 +92,22 @@ struct Series: Identifiable {
             return shared && alike * 2 > folders[folder]!.count ? "T" + f.book.title + "\n" + letters(f.book.author) : "F" + folder
         }
         let series = groups.compactMap { key, list -> Series? in
-            let first = String(key.dropFirst().prefix { $0 != "\n" })
-            let name = key.hasPrefix("F") ? String(first.split(separator: "/").last ?? "") : first
+    let first = String(key.dropFirst().prefix { $0 != "\n" })
+
+    let name: String
+    if key.hasPrefix("F") {
+        let folder = String(first.split(separator: "/").last ?? "")
+        let author = list[0].book.author
+
+        if folder.localizedCaseInsensitive.hasPrefix(author) {
+            name = String(folder.dropFirst(author.count))
+                .trimmingCharacters(in: CharacterSet(charactersIn: " -–—_:"))
+        } else {
+            name = folder
+        }
+    } else {
+        name = first
+    }
             guard list.count > 1, !name.isEmpty else { return nil }
             let named = list.map { f -> (book: Item, number: Int, folder: String?) in
                 var f = f

@@ -44,6 +44,14 @@ struct Server: Decodable, Identifiable {
     var id: String { clientIdentifier }
 }
 struct Library: Identifiable, Hashable { let id, title: String }
+// A library you've added: which server it's on, how to reach it, and which section holds the books.
+struct Source: Codable, Identifiable, Hashable {
+    var server, serverName, library, libraryTitle: String
+    var base: URL
+    var token: String
+    var owned: Bool
+    var id: String { server + "/" + library }
+}
 struct TitleError: LocalizedError { var errorDescription: String? }
 struct PlexError: LocalizedError {
     let status: Int
@@ -55,6 +63,13 @@ struct PlexError: LocalizedError {
     var base = UserDefaults.standard.url(forKey: "base")
     var token = UserDefaults.standard.string(forKey: "token") ?? ""
     var library = UserDefaults.standard.string(forKey: "library")
+    var server = UserDefaults.standard.string(forKey: "server")
+    var sources: [Source] = UserDefaults.standard.data(forKey: "sources").flatMap { try? JSONDecoder().decode([Source].self, from: $0) } ?? [] {
+        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(sources), forKey: "sources") }
+    }
+    var sourceID: String { (server ?? "") + "/" + (library ?? "") }
+    var serverGroups: [String] { sources.map(\.server).reduce(into: []) { if !$0.contains($1) { $0.append($1) } } }
+    var current: Source? { sources.first { $0.id == sourceID } }
     let clientID: String = {
         if let id = UserDefaults.standard.string(forKey: "client") { return id }
         let id = UUID().uuidString
@@ -113,10 +128,28 @@ struct PlexError: LocalizedError {
         return all.filter { $0.provides.contains("server") }
     }
     func connect(_ s: Server) async throws {
+        let (u, t) = try await reach(s)
+        base = u; token = t; server = s.id
+        UserDefaults.standard.set(s.id, forKey: "server")
+        UserDefaults.standard.set(s.name, forKey: "serverName")
+        isOwner = s.owned == true
+        UserDefaults.standard.set(isOwner, forKey: "owner")
+        UserDefaults.standard.set(u, forKey: "base")
+        UserDefaults.standard.set(t, forKey: "token")
+        Scope.server = Scope.name(for: s.id)
+        // Keep saved addresses current, since the server's address differs at home and away.
+        for j in sources.indices where sources[j].server == s.id && (sources[j].base != u || sources[j].token != t) {
+            sources[j].base = u; sources[j].token = t
+        }
+    }
+    // Finds an address that answers, without switching to the server.
+    func reach(_ s: Server) async throws -> (URL, String) {
         let t = s.accessToken ?? accountToken ?? ""
         let local = s.connections.filter { $0.local && !$0.relay }
-        // Typed address, then local HTTPS, local HTTP (for routers that block plex.direct), remote, relay.
-        var tries = [UserDefaults.standard.string(forKey: "manual")].compactMap { $0 }
+        // Typed address (only for the first server, which it was entered for), then local HTTPS,
+        // local HTTP (for routers that block plex.direct), remote, relay.
+        let first = UserDefaults.standard.string(forKey: "firstServer")
+        var tries = (first == nil || first == s.id ? [UserDefaults.standard.string(forKey: "manual")] : []).compactMap { $0 }
         tries += local.map(\.uri)
         tries += local.compactMap { l in l.address.map { "http://\($0):\(l.port ?? 32400)" } }
         tries += s.connections.filter { !$0.local && !$0.relay }.map(\.uri)
@@ -124,27 +157,40 @@ struct PlexError: LocalizedError {
         for address in tries {
             guard let u = URL(string: address),
                   (try? await data(url(u, "/library/sections", token: t), timeout: 6)) != nil else { continue }
-            base = u; token = t
-            UserDefaults.standard.set(s.id, forKey: "server")
-            isOwner = s.owned == true
-            UserDefaults.standard.set(isOwner, forKey: "owner")
-            UserDefaults.standard.set(u, forKey: "base")
-            UserDefaults.standard.set(t, forKey: "token")
-            return
+            return (u, t)
         }
         throw URLError(.cannotConnectToHost)
     }
     // The server's address differs at home and away, so look it up again when a request fails.
     func reconnect() async throws {
-        let id = UserDefaults.standard.string(forKey: "server")
-        guard let s = try await servers().first(where: { $0.id == id }) else { throw URLError(.cannotFindHost) }
+        guard let s = try await servers().first(where: { $0.id == server }) else { throw URLError(.cannotFindHost) }
         try await connect(s)
     }
-    func libraries() async throws -> [Library] {
-        let b: Box<Sections> = try await get(url(base!, "/library/sections", token: token))
+    func libraries(at root: URL? = nil, token t: String? = nil) async throws -> [Library] {
+        let b: Box<Sections> = try await get(url(root ?? base!, "/library/sections", token: t ?? token))
         return (b.MediaContainer.Directory ?? []).filter { $0.type == "artist" }.map { Library(id: $0.key, title: $0.title) }
     }
-    func choose(_ l: Library) { library = l.id; UserDefaults.standard.set(l.id, forKey: "library") }
+    func choose(_ l: Library) {
+        library = l.id; UserDefaults.standard.set(l.id, forKey: "library")
+        remember(title: l.title)
+    }
+    // Saves (or refreshes) the library in use in the list of added libraries.
+    func remember(title: String? = nil) {
+        guard let base, let library, let server else { return }
+        let old = sources.first { $0.id == sourceID }
+        let s = Source(server: server, serverName: UserDefaults.standard.string(forKey: "serverName") ?? old?.serverName ?? "Plex server",
+                       library: library, libraryTitle: title ?? old?.libraryTitle ?? "Audiobooks", base: base, token: token, owned: isOwner)
+        if let i = sources.firstIndex(where: { $0.id == s.id }) { if sources[i] != s { sources[i] = s } } else { sources.append(s) }
+    }
+    // Switches to an added library. The app reloads when sourceID changes.
+    func use(_ s: Source) {
+        base = s.base; token = s.token; library = s.library; server = s.server; isOwner = s.owned
+        let d = UserDefaults.standard
+        d.set(s.base, forKey: "base"); d.set(s.token, forKey: "token"); d.set(s.library, forKey: "library")
+        d.set(s.server, forKey: "server"); d.set(s.serverName, forKey: "serverName"); d.set(s.owned, forKey: "owner")
+        Scope.server = Scope.name(for: s.server)
+        known = [:]; searchText = [:]; collected = []; suggestions = []
+    }
     func books() async throws -> [Item] {
         let b: Box<Items> = try await get(url(base!, "/library/sections/\(library!)/all", ["type": "9"], token: token))
         return b.MediaContainer.Metadata ?? []
@@ -158,13 +204,13 @@ struct PlexError: LocalizedError {
     }
     // Titles Plex wouldn't accept are remembered on this phone instead.
     func renamed(_ books: [Item]) -> [Item] {
-        let local = UserDefaults.standard.dictionary(forKey: "titles") as? [String: String] ?? [:]
+        let local = UserDefaults.standard.dictionary(forKey: Scope.key("titles")) as? [String: String] ?? [:]
         return books.map { var b = $0; b.title = local[b.id] ?? b.title; return b }
     }
     private func keepLocally(_ id: String, _ title: String?) {
-        var local = UserDefaults.standard.dictionary(forKey: "titles") as? [String: String] ?? [:]
+        var local = UserDefaults.standard.dictionary(forKey: Scope.key("titles")) as? [String: String] ?? [:]
         local[id] = title
-        UserDefaults.standard.set(local, forKey: "titles")
+        UserDefaults.standard.set(local, forKey: Scope.key("titles"))
     }
     private func rename(_ id: String, _ title: String) async throws {
         let all = try await books()
@@ -287,8 +333,7 @@ struct PlexError: LocalizedError {
         Task { _ = try? await data(u) }
     }
     private func itemURI(_ id: String) -> String {
-        let server = UserDefaults.standard.string(forKey: "server") ?? ""
-        return "server://\(server)/com.plexapp.plugins.library/library/metadata/\(id)"
+        return "server://\(server ?? "")/com.plexapp.plugins.library/library/metadata/\(id)"
     }
     func createCollection(_ name: String, books: [String]) async throws {
         _ = try await data(url(base!, "/library/collections",
@@ -363,6 +408,6 @@ struct PlexError: LocalizedError {
     }
     func signOut() {
         ["account", "base", "token", "library", "manual"].forEach { UserDefaults.standard.removeObject(forKey: $0) }
-        accountToken = nil; base = nil; library = nil; token = ""
+        accountToken = nil; base = nil; library = nil; token = ""; sources = []
     }
 }
