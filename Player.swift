@@ -49,7 +49,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         Net.shared.changed = { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, self.playing, let id = self.book?.id, self.tracks.indices.contains(self.index),
-                      !FileManager.default.fileExists(atPath: Downloads.file(id, self.tracks[self.index]).path) else { return }
+                      Downloads.local(id, self.tracks[self.index]) == nil else { return }
                 self.load(self.index, at: self.time)
             }
         }
@@ -85,13 +85,19 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         }
     }
 
-    func play(_ b: Item, tracks t: [Item], plex p: Plex, at i: Int? = nil) {
-        guard !t.isEmpty else { return }
+    func play(_ b: Item, tracks fresh: [Item], plex p: Plex, at i: Int? = nil) {
+        guard !fresh.isEmpty else { return }
+        // For a downloaded book, use the track list saved with the download, so the files on the phone are always found
+        // even if the server has renumbered its tracks since.
+        var t = fresh
+        if let local = Downloads.current?.saved[b.id]?.tracks, local.count == fresh.count { t = local }
+        let switching = book?.id != b.id   // false when this book is already loaded (resuming from pause)
         if book != nil { save(); remember() }
         queue = []; setFinished(b.id, false)
         plex = p; book = b; tracks = t; artwork = nil
         let mark = marks[b.id]
         load(min(i ?? mark?.track ?? 0, t.count - 1), at: i == nil ? mark?.seconds ?? 0 : 0)
+        if switching { remember(started: true) }
         resume()
         save()
         Task {
@@ -106,10 +112,11 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         guard let plex, tracks.indices.contains(i), let key = tracks[i].Media?.first?.Part.first?.key else { return }
         index = i; time = seconds
         length = Double(tracks[i].duration ?? 0) / 1000
-        let local = Downloads.file(book?.id ?? "", tracks[i])
-        var source = local
         paused = false
-        if !FileManager.default.fileExists(atPath: local.path) {
+        let source: URL
+        if let local = Downloads.local(book?.id ?? "", tracks[i]) {
+            source = local   // a downloaded file always wins; no data is used
+        } else {
             let mobile = Net.shared.expensive
             if mobile && !Prefs.d.bool(forKey: "cellStream") {
                 av.replaceCurrentItem(with: nil); playing = false
@@ -165,7 +172,8 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         if av.currentItem?.status == .failed { pause(); notice = "Playback stopped. Press play to retry."; return }
         time = s
         ticks += 1
-        if ticks % 20 == 0 { save(); report("playing") }
+        if ticks % 20 == 0 { save() }                  // every 10 s, on the phone
+        if ticks % 60 == 0 { report("playing") }       // every 30 s, to Plex
         if let end = sleepAt, Date() >= end { sleepAt = nil; pause() }
     }
     private func finished() {
@@ -174,6 +182,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         if index + 1 < tracks.count { load(index + 1); save() }
         else if let book {
             playing = false; marks[book.id] = nil; persist(); setFinished(book.id, true)
+            NotificationCenter.default.post(name: .bookFinished, object: book.id)
             guard let next = queue.first, let plex else { return }
             let rest = Array(queue.dropFirst())
             Task {

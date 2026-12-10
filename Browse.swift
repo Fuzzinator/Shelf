@@ -91,7 +91,7 @@ struct BrowseView: View {
         .listStyle(.plain).navigationTitle(title)
         .navigationBarTitleDisplayMode(showDownloads || title == "Folders" ? .large : .inline)
         .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
-        .toolbar { if showDownloads { NavigationLink { DownloadsView(list: true) } label: { DownloadBadge() } } }
+        .toolbar { if showDownloads { NavigationLink { DownloadsView(list: true, onlyCollected: true) } label: { DownloadBadge() } } }
         .alert("Rename collection", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { c in
             TextField("Name", text: $newName)
             Button("Save") { change { try await plex.renameCollection(c.ratingKey ?? "", to: newName) } }

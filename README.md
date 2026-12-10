@@ -15,3 +15,4 @@ A free Apple ID signature lasts 7 days. Turn on auto-refresh in Sideloadly, or r
 
 ## Downloads
 Open a book, tap Download. Keep the app open until it finishes.
+Settings › Downloads sets the quality: the original file, or a smaller MP3 (128, 96 or 64 kbps) that your Plex server converts while downloading.

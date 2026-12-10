@@ -81,18 +81,22 @@ struct EditBook: View {
     }
 }
 
-// Places you were before a jump, so you can get back.
-struct Spot: Codable, Hashable { let track: Int; let seconds: Double; let date: Date }
+// Places you were before a jump, so you can get back, plus each time a book started playing.
+struct Spot: Codable, Hashable { let track: Int; let seconds: Double; let date: Date; var started: Bool? }
 
 extension Player {
     var log: [Spot] {
         guard let id = book?.id, let d = Prefs.d.data(forKey: "log-" + id) else { return [] }
         return (try? JSONDecoder().decode([Spot].self, from: d)) ?? []
     }
-    func remember() {
-        guard let id = book?.id, time > 5 else { return }
-        if let last = log.first, last.track == index, abs(last.seconds - time) < 20 { return }
-        let spots = Array(([Spot(track: index, seconds: time, date: Date())] + log).prefix(50))
+    // started: the book began playing (not a resume of the same book after pausing). Always logged.
+    func remember(started: Bool = false) {
+        guard let id = book?.id else { return }
+        if !started {
+            guard time > 5 else { return }
+            if let last = log.first, last.track == index, abs(last.seconds - time) < 20 { return }
+        }
+        let spots = Array(([Spot(track: index, seconds: time, date: Date(), started: started ? true : nil)] + log).prefix(50))
         Prefs.d.set(try? JSONEncoder().encode(spots), forKey: "log-" + id)
     }
 }
@@ -108,9 +112,14 @@ struct LogView: View {
                     player.load(s.track, at: s.seconds)
                     dismiss()
                 } label: {
-                    VStack(alignment: .leading) {
-                        Text("\(player.tracks.indices.contains(s.track) ? player.tracks[s.track].label(s.track + 1) : "Part") · \(clock(s.seconds))")
-                        Text(s.date.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
+                    HStack(spacing: 12) {
+                        Image(systemName: s.started == true ? "play.circle.fill" : "arrow.uturn.backward.circle")
+                            .foregroundStyle(s.started == true ? Color.accentColor : .secondary)
+                        VStack(alignment: .leading) {
+                            if s.started == true { Text("Started playing").font(.caption.bold()).foregroundStyle(.secondary) }
+                            Text("\(player.tracks.indices.contains(s.track) ? player.tracks[s.track].label(s.track + 1) : "Part") · \(clock(s.seconds))")
+                            Text(s.date.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                 }
             }
@@ -123,13 +132,15 @@ struct LogView: View {
 struct CarMode: View {
     @Environment(Player.self) private var player
     @Environment(\.dismiss) private var dismiss
+    @AppStorage("skipBack") private var back = 15
+    @AppStorage("skipForward") private var forward = 30
     var body: some View {
         VStack(spacing: 20) {
             Text(player.book?.title ?? "").font(.title.bold()).multilineTextAlignment(.center).lineLimit(3)
             big(player.playing ? "pause.fill" : "play.fill") { player.toggle() }
             HStack(spacing: 20) {
-                big("gobackward.30") { player.remember(); player.skip(-30) }
-                big("goforward.30") { player.remember(); player.skip(30) }
+                big("gobackward.\(back)") { player.remember(); player.skip(-Double(back)) }
+                big("goforward.\(forward)") { player.remember(); player.skip(Double(forward)) }
             }
             Button("Exit car mode") { dismiss() }.font(.title2).padding()
         }

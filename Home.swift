@@ -47,11 +47,14 @@ struct DownloadsView: View {
     @Environment(Downloads.self) private var downloads
     @Environment(Plex.self) private var plex
     let list: Bool
+    var onlyCollected = false   // from the Collections tab: just books that are in a collection
+
+    private func shown(_ b: Item) -> Bool { !onlyCollected || plex.collected.contains(b.id) }
 
     var body: some View {
-        let books = downloads.saved.values.map(\.book).sorted(by: byTitle)
-        let busy = downloads.active.values.sorted(by: byTitle)
-        let failed = downloads.failed.values.sorted { byTitle($0.book, $1.book) }
+        let books = downloads.saved.values.map(\.book).filter(shown).sorted(by: byTitle)
+        let busy = downloads.active.values.filter(shown).sorted(by: byTitle)
+        let failed = downloads.failed.values.filter { shown($0.book) }.sorted { byTitle($0.book, $1.book) }
         Group {
             if list {
                 List {
@@ -76,7 +79,11 @@ struct DownloadsView: View {
             }
         }
         .navigationTitle("Downloads")
-        .overlay { if books.isEmpty && busy.isEmpty && failed.isEmpty { Text("Nothing downloaded yet.").foregroundStyle(.secondary) } }
+        .overlay {
+            if books.isEmpty && busy.isEmpty && failed.isEmpty {
+                Text(onlyCollected ? "No books in a collection downloaded" : "Nothing downloaded yet.").foregroundStyle(.secondary)
+            }
+        }
     }
 
     @ViewBuilder private func status(_ busy: [Item], _ failed: [Failure]) -> some View {
@@ -152,6 +159,7 @@ struct BookGrid: View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: size), spacing: 16, alignment: .top)], spacing: 22) {
             ForEach(books) { BookTile(book: $0) }
         }
+        .scrollTargetLayout()
     }
 }
 
@@ -251,21 +259,19 @@ struct LibraryTab: View {
         }
     }
 
+    @State private var jump: String?
+
     var body: some View {
         NavigationStack {
             let list = shown
-            ScrollViewReader { proxy in
-                ScrollView {
-                    if list.isEmpty { Text("No books to show.").foregroundStyle(.secondary).padding(.top, 80) }
-                    BookGrid(books: list).padding().padding(.trailing, 14)
-                }
-                .overlay(alignment: .trailing) {
-                    if sort == "Title" || sort == "Author" {
-                        Scrubber { letter in
-                            let hit = list.first { letter == "#" || (sort == "Author" ? $0.author : $0.title).uppercased() >= letter }
-                            if let hit { proxy.scrollTo(hit.id, anchor: .top) }
-                        }
-                    }
+            ScrollView {
+                if list.isEmpty { Text("No books to show.").foregroundStyle(.secondary).padding(.top, 80) }
+                BookGrid(books: list).padding().padding(.trailing, 14)
+            }
+            .scrollPosition(id: $jump, anchor: .top)
+            .overlay(alignment: .trailing) {
+                if sort == "Title" || sort == "Author" {
+                    Scrubber(pick: { jump = target($0, list) }, end: { jump = nil })
                 }
             }
             .navigationTitle("Library")
@@ -281,11 +287,18 @@ struct LibraryTab: View {
             }
         }
     }
+    // The first book at or after the letter.
+    private func target(_ letter: String, _ list: [Item]) -> String? {
+        func key(_ b: Item) -> String { (sort == "Author" ? b.author : b.title).folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil).uppercased() }
+        if letter == "#" { return (list.first { !(key($0).first?.isLetter ?? false) } ?? list.first)?.id }
+        return (list.first { key($0) >= letter } ?? list.last)?.id
+    }
 }
 
 // Touch or drag along the letters to jump through the list.
 struct Scrubber: View {
     let pick: (String) -> Void
+    let end: () -> Void
     @State private var last = -1
     private let letters = "#ABCDEFGHIJKLMNOPQRSTUVWXYZ".map(String.init)
     var body: some View {
@@ -299,8 +312,33 @@ struct Scrubber: View {
                     let i = min(max(Int(g.location.y / (geo.size.height / Double(letters.count))), 0), letters.count - 1)
                     if i != last { last = i; pick(letters[i]) }
                 }
-                .onEnded { _ in last = -1 })
+                .onEnded { _ in last = -1; end() })
         }
         .frame(width: 24).padding(.vertical, 100)
     }
+}
+
+// Notices every tap on the tab bar, including a second tap on the tab already open.
+struct TabTap: UIViewControllerRepresentable {
+    let onTap: (Int) -> Void
+    func makeUIViewController(context: Context) -> TabProbe { TabProbe(onTap: onTap) }
+    func updateUIViewController(_ vc: TabProbe, context: Context) { vc.onTap = onTap }
+}
+final class TabProbe: UIViewController, UITabBarControllerDelegate {
+    var onTap: (Int) -> Void
+    static var original: UITabBarControllerDelegate?
+    init(onTap: @escaping (Int) -> Void) { self.onTap = onTap; super.init(nibName: nil, bundle: nil) }
+    required init?(coder: NSCoder) { fatalError() }
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        guard let tabs = tabBarController, tabs.delegate !== self else { return }
+        if !(tabs.delegate is TabProbe) { Self.original = tabs.delegate }
+        tabs.delegate = self
+    }
+    func tabBarController(_ tabs: UITabBarController, shouldSelect vc: UIViewController) -> Bool {
+        if let i = tabs.viewControllers?.firstIndex(of: vc) { onTap(i) }
+        return Self.original?.tabBarController?(tabs, shouldSelect: vc) ?? true
+    }
+    override func responds(to s: Selector!) -> Bool { super.responds(to: s) || (Self.original?.responds(to: s) ?? false) }
+    override func forwardingTarget(for s: Selector!) -> Any? { Self.original?.responds(to: s) == true ? Self.original : super.forwardingTarget(for: s) }
 }

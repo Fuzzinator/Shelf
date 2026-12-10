@@ -5,6 +5,10 @@ import SwiftUI
     @State private var player = Player()
     @State private var downloads = Downloads()
     @AppStorage("theme") private var theme = "system"
+    init() {
+        // Keep cover art on the phone instead of fetching it again each time a screen appears.
+        URLCache.shared = URLCache(memoryCapacity: 50_000_000, diskCapacity: 300_000_000)
+    }
     @AppStorage("accent") private var accent = "Plum"
     // Also recolors the tab bar and toolbar buttons that are already on screen.
     private func applyTint() {
@@ -93,13 +97,15 @@ struct LibraryView: View {
     @State private var series: [Series] = []
     @State private var search = ""
     @State private var showSettings = false
+    @AppStorage("accent") private var accent = "Plum"
+    @State private var resets = [0, 0, 0, 0]
     @Environment(\.scenePhase) private var phase
     @State private var sort = "Title"
     @State private var error: String?
     @State private var loading = true
 
-    private func index() async {
-        var text = ((try? await plex.paths()) ?? [:]).mapValues { $0.first?.file ?? "" }
+    private func index(_ paths: [String: [(file: String, title: String)]]) async {
+        var text = paths.mapValues { $0.first?.file ?? "" }
         var members: Set<String> = []
         for c in (try? await plex.browse("/library/sections/\(plex.library ?? "")/collections")) ?? [] {
             for n in (try? await plex.browse(c.key)) ?? [] {
@@ -112,18 +118,21 @@ struct LibraryView: View {
     var body: some View {
         TabView {
         HomeView(settings: { showSettings = true }, reload: load)
+            .id(resets[0])
+            .background(TabTap { resets[$0] += 1 })
             .modifier(MiniPlayer())
             .tabItem { Label("Home", systemImage: "house") }
         LibraryTab(reload: load)
+            .id(resets[1])
             .modifier(MiniPlayer())
             .tabItem { Label("Library", systemImage: "books.vertical") }
         NavigationStack { BrowseView(title: "Collections", path: "/library/sections/\(plex.library ?? "")/collections", showDownloads: true) }
-            .id("collections-" + (plex.library ?? ""))
+            .id("collections-\(plex.library ?? "")-\(resets[2])")
             .modifier(MiniPlayer())
             .tabItem { Label("Collections", systemImage: "square.stack") }
         if plex.isOwner {
         NavigationStack { BrowseView(title: "Folders", path: "/library/sections/\(plex.library ?? "")/folder") }
-            .id("folders-" + (plex.library ?? ""))
+            .id("folders-\(plex.library ?? "")-\(resets[3])")
             .modifier(MiniPlayer())
             .tabItem { Label("Folders", systemImage: "folder") }
         }
@@ -131,9 +140,9 @@ struct LibraryView: View {
         .alert(player.notice ?? "", isPresented: Binding(get: { player.notice != nil }, set: { if !$0 { player.notice = nil } })) {}
         .task { await load() }
         .sheet(isPresented: $showSettings) {
-            NavigationStack { SettingsView().toolbar { Button("Done") { showSettings = false } } }
+            NavigationStack { SettingsView().toolbar { Button("Done") { showSettings = false } } }.tint(palette[accent])
         }
-        .onChange(of: phase) { if phase == .active { Task { await player.sync(plex, books: Array(plex.known.values)) } } }
+        .onChange(of: phase) { if phase == .active { Task { await player.sync(plex, books: Array(plex.known.values), force: false) } } }
         .alert("Remove this download?", isPresented: Binding(get: { player.removal != nil }, set: { if !$0 { player.removal = nil } }), presenting: player.removal) { b in
             Button("Remove", role: .destructive) { downloads.remove(b.id) }
             Button("Cancel", role: .cancel) {}
@@ -141,11 +150,14 @@ struct LibraryView: View {
         .onChange(of: plex.revision) { Task { await load() } }
     }
     private func load() async {
+        // Every track in the library, fetched once here and shared (it can be several megabytes).
+        var paths: [String: [(file: String, title: String)]] = [:]
         do {
             let raw: [Item]
             do { raw = try await plex.books() }
             catch { try await plex.reconnect(); raw = try await plex.books() }
-            (books, series) = Series.build(plex.renamed(raw), paths: (try? await plex.paths()) ?? [:])
+            paths = (try? await plex.paths()) ?? [:]
+            (books, series) = Series.build(plex.renamed(raw), paths: paths)
             plex.suggestions = series
             plex.known = Dictionary(books.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             error = nil
@@ -157,8 +169,8 @@ struct LibraryView: View {
             plex.isOwner = s.owned == true
             UserDefaults.standard.set(plex.isOwner, forKey: "owner")
         }
-        await index()
-        await player.sync(plex, books: books)
+        await index(paths)
+        await player.sync(plex, books: books, force: true)
     }
 }
 

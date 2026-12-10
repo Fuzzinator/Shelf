@@ -5,7 +5,8 @@ enum Prefs {
     static let d = UserDefaults.standard
     static func register() {
         d.register(defaults: ["cellStream": true, "cellQuality": 0, "cellDownloads": false, "skipBack": 15,
-                              "skipForward": 30, "rewind": 0, "speed": 1.0, "syncProgress": true])
+                              "skipForward": 30, "rewind": 0, "speed": 1.0, "syncProgress": true,
+                              "downloadQuality": 0, "removeFinished": false])
     }
 }
 
@@ -45,6 +46,8 @@ struct SettingsView: View {
     @AppStorage("boost") private var boost = 1.0
     @AppStorage("level") private var level = false
     @AppStorage("spatial") private var spatial = false
+    @AppStorage("downloadQuality") private var downloadQuality = 0
+    @AppStorage("removeFinished") private var removeFinished = false
     @State private var libraries: [Library] = []
     @State private var confirm: String?
 
@@ -73,7 +76,6 @@ struct SettingsView: View {
                         ForEach([128, 96, 64], id: \.self) { Text("\($0) kbps").tag($0) }
                     }
                 }
-                Toggle("Download on mobile data", isOn: $cellDownloads)
             }
             Section("Playback") {
                 Picker("Skip back", selection: $back) { ForEach([10, 15, 30, 45, 60], id: \.self) { Text("\($0) s").tag($0) } }
@@ -95,9 +97,20 @@ struct SettingsView: View {
                 Toggle("Spatial audio", isOn: $spatial)
             }
             .onChange(of: "\(boost) \(level) \(spatial)") { player.reload() }
-            Section("Downloads") {
+            Section {
+                Picker("Download quality", selection: $downloadQuality) {
+                    Text("Original file").tag(0)
+                    ForEach([128, 96, 64], id: \.self) { Text("Smaller · \($0) kbps").tag($0) }
+                }
+                Toggle("Download on mobile data", isOn: $cellDownloads)
+                Toggle("Remove after finishing", isOn: $removeFinished)
+                LabeledContent("Downloaded books", value: "\(downloads.saved.count)")
                 LabeledContent("Storage used", value: used)
                 Button("Remove all downloads", role: .destructive) { confirm = "Remove all downloads" }
+            } header: { Text("Downloads") } footer: {
+                Text(downloadQuality == 0
+                     ? "Downloads are an exact copy of the file on your server."
+                     : "Your Plex server converts each file to a smaller MP3 while downloading. At \(downloadQuality) kbps, an hour of audio is about \(downloadQuality * 450 / 1000) MB. Applies to new downloads; books already downloaded keep their current version.")
             }
             Section("Server") {
                 ForEach(libraries) { l in
@@ -117,6 +130,7 @@ struct SettingsView: View {
             }
         }
         .navigationTitle("Settings")
+        .tint(palette[accent])
         .task { libraries = (try? await plex.libraries()) ?? [] }
         .confirmationDialog(confirm ?? "", isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }),
                             titleVisibility: .visible, presenting: confirm) { action in

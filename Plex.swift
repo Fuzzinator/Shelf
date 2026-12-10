@@ -274,7 +274,7 @@ struct PlexError: LocalizedError {
         struct Track: Decodable { var parentRatingKey: String?; var lastViewedAt: Int? }
         struct Tracks: Decodable { var Metadata: [Track]? }
         let b: Box<Tracks> = try await get(url(base!, "/library/sections/\(library!)/all",
-            ["type": "10", "sort": "lastViewedAt:desc", "limit": "1000"], token: token))
+            ["type": "10", "sort": "lastViewedAt:desc", "limit": "300"], token: token))
         var ids: [String] = []
         for t in b.MediaContainer.Metadata ?? [] where t.lastViewedAt != nil {
             if let id = t.parentRatingKey, !ids.contains(id) { ids.append(id) }
@@ -320,6 +320,15 @@ struct PlexError: LocalizedError {
             "path": "/library/metadata/\(track.id)", "protocol": "hls", "directPlay": "0", "directStream": "0",
             "musicBitrate": "\(kbps)", "session": UUID().uuidString, "X-Plex-Client-Identifier": clientID, "X-Plex-Platform": "iOS",
             "X-Plex-Client-Profile-Extra": "add-transcode-target(type=musicProfile&context=streaming&protocol=hls&container=mpegts&audioCodec=aac)"
+        ], token: token)
+    }
+    // Asks the server to convert a track to a smaller MP3 file, sent as one plain download.
+    func smallCopy(_ track: Item, kbps: Int) -> URL {
+        url(base!, "/music/:/transcode/universal/start.mp3", [
+            "path": "/library/metadata/\(track.id)", "mediaIndex": "0", "partIndex": "0", "protocol": "http",
+            "directPlay": "0", "directStream": "0", "musicBitrate": "\(kbps)", "session": UUID().uuidString,
+            "X-Plex-Client-Identifier": clientID, "X-Plex-Product": "Shelf", "X-Plex-Platform": "iOS",
+            "X-Plex-Client-Profile-Extra": "add-transcode-target(type=musicProfile&context=streaming&protocol=http&container=mp3&audioCodec=mp3)"
         ], token: token)
     }
     func setPlayed(_ played: Bool, track: Item) async throws {

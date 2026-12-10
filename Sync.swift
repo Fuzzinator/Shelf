@@ -51,8 +51,12 @@ extension Player {
         Prefs.d.set(hidden, forKey: "hidden")
     }
 
-    func sync(_ plex: Plex, books: [Item]) async {
-        guard Prefs.d.bool(forKey: "syncProgress") else { return }
+    // Coming back to the app syncs at most every 10 minutes; each sync downloads recent listening for many books.
+    func sync(_ plex: Plex, books: [Item], force: Bool) async {
+        guard Prefs.d.bool(forKey: "syncProgress"), !books.isEmpty else { return }
+        let last = Prefs.d.double(forKey: "lastSync")
+        if !force && Date().timeIntervalSince1970 - last < 600 { return }
+        Prefs.d.set(Date().timeIntervalSince1970, forKey: "lastSync")
         let recent = (try? await plex.recentlyPlayed()) ?? []
         let local = marks.values.filter { $0.book.folder == nil }.map(\.book.id)
         for id in Set(recent).union(local) {
