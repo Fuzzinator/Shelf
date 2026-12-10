@@ -64,9 +64,9 @@ struct SettingsView: View {
             Section("Appearance") {
                 Picker("Theme", selection: $theme) {
                     Text("Match system").tag("system"); Text("Light").tag("light"); Text("Dark").tag("dark")
-                }
+                }.accentRefresh()
                 VStack(alignment: .leading) { Text("Accent color"); ColorRow(selection: $accent) }
-                Picker("Cover size", selection: $coverSize) { Text("Small").tag(100.0); Text("Medium").tag(150.0); Text("Large").tag(220.0) }
+                Picker("Cover size", selection: $coverSize) { Text("Small").tag(100.0); Text("Medium").tag(150.0); Text("Large").tag(220.0) }.accentRefresh()
             }
             Section("Mobile data") {
                 Toggle("Stream on mobile data", isOn: $cellStream)
@@ -74,25 +74,25 @@ struct SettingsView: View {
                     Picker("Streaming quality", selection: $quality) {
                         Text("Original").tag(0)
                         ForEach([128, 96, 64], id: \.self) { Text("\($0) kbps").tag($0) }
-                    }
+                    }.accentRefresh()
                 }
             }
             Section("Playback") {
-                Picker("Skip back", selection: $back) { ForEach([10, 15, 30, 45, 60], id: \.self) { Text("\($0) s").tag($0) } }
-                Picker("Skip forward", selection: $forward) { ForEach([10, 15, 30, 45, 60], id: \.self) { Text("\($0) s").tag($0) } }
-                Picker("Rewind after pausing", selection: $rewind) { ForEach([0, 5, 10, 30], id: \.self) { Text($0 == 0 ? "Off" : "\($0) s").tag($0) } }
+                Picker("Skip back", selection: $back) { ForEach([10, 15, 30, 45, 60], id: \.self) { Text("\($0) s").tag($0) } }.accentRefresh()
+                Picker("Skip forward", selection: $forward) { ForEach([10, 15, 30, 45, 60], id: \.self) { Text("\($0) s").tag($0) } }.accentRefresh()
+                Picker("Rewind after pausing", selection: $rewind) { ForEach([0, 5, 10, 30], id: \.self) { Text($0 == 0 ? "Off" : "\($0) s").tag($0) } }.accentRefresh()
                 Picker("Speed", selection: Binding(get: { player.speed }, set: { player.setSpeed($0) })) {
                     ForEach([0.8, 1, 1.15, 1.25, 1.5, 1.75, 2] as [Float], id: \.self) { Text("\($0.formatted())×").tag($0) }
-                }
+                }.accentRefresh()
                 Toggle("Sync progress with Plex", isOn: $sync)
                 Picker("Count as finished with", selection: $finishMinutes) {
                     ForEach([1, 2, 3, 5, 10], id: \.self) { Text("\($0) min left").tag($0) }
-                }
+                }.accentRefresh()
             }
             Section("Sound") {
                 Picker("Volume boost", selection: $boost) {
                     Text("Off").tag(1.0); Text("Low").tag(1.5); Text("Medium").tag(2.0); Text("High").tag(3.0)
-                }
+                }.accentRefresh()
                 Toggle("Even out volume", isOn: $level)
                 Toggle("Spatial audio", isOn: $spatial)
             }
@@ -101,7 +101,7 @@ struct SettingsView: View {
                 Picker("Download quality", selection: $downloadQuality) {
                     Text("Original file").tag(0)
                     ForEach([128, 96, 64], id: \.self) { Text("Smaller · \($0) kbps").tag($0) }
-                }
+                }.accentRefresh()
                 Toggle("Download on mobile data", isOn: $cellDownloads)
                 Toggle("Remove after finishing", isOn: $removeFinished)
                 LabeledContent("Downloaded books", value: "\(downloads.saved.count)")
@@ -143,3 +143,10 @@ struct SettingsView: View {
         if action == "Sign out" { plex.signOut() } else { plex.changeServer() }
     }
 }
+
+// Menu pickers keep the color they were drawn with, so redraw them when the accent color changes.
+struct AccentRefresh: ViewModifier {
+    @AppStorage("accent") private var accent = "Plum"
+    func body(content: Content) -> some View { content.id(accent) }
+}
+extension View { func accentRefresh() -> some View { modifier(AccentRefresh()) } }

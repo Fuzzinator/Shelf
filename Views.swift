@@ -224,7 +224,11 @@ struct BookView: View {
                     Text([info.year.map(String.init), info.studio].compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
                 }
                 Button { player.play(current, tracks: tracks, plex: plex) } label: {
-                    Label(player.marks[book.id] == nil ? "Play" : "Resume", systemImage: "play.fill").frame(maxWidth: .infinity)
+                    // A Label inside a List lines up its icon in a column, which pushes the text off center.
+                    HStack(spacing: 6) {
+                        Image(systemName: "play.fill")
+                        Text(player.marks[book.id] == nil ? "Play" : "Resume")
+                    }.frame(maxWidth: .infinity)
                 }.buttonStyle(.borderedProminent).controlSize(.large).disabled(tracks.isEmpty)
                 if let p = downloads.progress[book.id] {
                     ProgressView(value: p) { Text(p == 0 ? "Starting download…" : "Downloading \(Int(p * 100))%") }

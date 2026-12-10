@@ -259,19 +259,20 @@ struct LibraryTab: View {
         }
     }
 
-    @State private var jump: String?
-
     var body: some View {
         NavigationStack {
             let list = shown
-            ScrollView {
-                if list.isEmpty { Text("No books to show.").foregroundStyle(.secondary).padding(.top, 80) }
-                BookGrid(books: list).padding().padding(.trailing, 14)
-            }
-            .scrollPosition(id: $jump, anchor: .top)
-            .overlay(alignment: .trailing) {
-                if sort == "Title" || sort == "Author" {
-                    Scrubber(pick: { jump = target($0, list) }, end: { jump = nil })
+            ScrollViewReader { proxy in
+                ScrollView {
+                    if list.isEmpty { Text("No books to show.").foregroundStyle(.secondary).padding(.top, 80) }
+                    BookGrid(books: list).padding().padding(.trailing, 14)
+                }
+                .overlay(alignment: .trailing) {
+                    if sort == "Title" || sort == "Author" {
+                        Scrubber { letter in
+                            if let id = target(letter, list) { proxy.scrollTo(id, anchor: .top) }
+                        }
+                    }
                 }
             }
             .navigationTitle("Library")
@@ -287,19 +288,23 @@ struct LibraryTab: View {
             }
         }
     }
-    // The first book at or after the letter.
+    // The first book whose first letter is at or after the tapped letter.
     private func target(_ letter: String, _ list: [Item]) -> String? {
-        func key(_ b: Item) -> String { (sort == "Author" ? b.author : b.title).folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil).uppercased() }
-        if letter == "#" { return (list.first { !(key($0).first?.isLetter ?? false) } ?? list.first)?.id }
-        return (list.first { key($0) >= letter } ?? list.last)?.id
+        func initial(_ b: Item) -> Character? {
+            let name = (sort == "Author" ? b.author : b.title).folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil).uppercased()
+            return name.first { $0.isLetter || $0.isNumber }
+        }
+        if letter == "#" { return list.first?.id }
+        let want = Character(letter)
+        return (list.first { b in initial(b).map { $0.isLetter && $0 >= want } ?? false } ?? list.last)?.id
     }
 }
 
 // Touch or drag along the letters to jump through the list.
 struct Scrubber: View {
     let pick: (String) -> Void
-    let end: () -> Void
     @State private var last = -1
+    private let tick = UISelectionFeedbackGenerator()
     private let letters = "#ABCDEFGHIJKLMNOPQRSTUVWXYZ".map(String.init)
     var body: some View {
         GeometryReader { geo in
@@ -310,9 +315,9 @@ struct Scrubber: View {
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { g in
                     let i = min(max(Int(g.location.y / (geo.size.height / Double(letters.count))), 0), letters.count - 1)
-                    if i != last { last = i; pick(letters[i]) }
+                    if i != last { last = i; tick.selectionChanged(); pick(letters[i]) }
                 }
-                .onEnded { _ in last = -1; end() })
+                .onEnded { _ in last = -1 })
         }
         .frame(width: 24).padding(.vertical, 100)
     }
