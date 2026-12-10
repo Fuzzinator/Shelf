@@ -99,9 +99,9 @@ struct Series: Identifiable {
         let folder = String(first.split(separator: "/").last ?? "")
         let author = list[0].book.author
 
-        if folder.localizedCaseInsensitive.hasPrefix(author) {
-            name = String(folder.dropFirst(author.count))
-                .trimmingCharacters(in: CharacterSet(charactersIn: " -–—_:"))
+        if let r = folder.range(of: author, options: [.caseInsensitive, .diacriticInsensitive, .anchored]) {
+    name = String(folder[r.upperBound...])
+        .trimmingCharacters(in: CharacterSet(charactersIn: " -–—_:"))
         } else {
             name = folder
         }
