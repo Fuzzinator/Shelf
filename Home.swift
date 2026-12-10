@@ -162,6 +162,53 @@ struct BookGrid: View {
     }
 }
 
+// The same books as rows: cover, title, author and progress. The Cover size setting scales the covers.
+struct BookList: View {
+    @AppStorage("coverSize") private var size = 150.0
+    let books: [Item]
+    var collection: String? = nil
+    var jump: String? = nil
+    var body: some View {
+        ScrollViewReader { proxy in
+            List(books) { BookRow(book: $0, collection: collection, cover: size * 0.4) }
+                .listStyle(.plain)
+                .onChange(of: jump) { if let jump { proxy.scrollTo(jump, anchor: .top) } }
+        }
+    }
+}
+
+struct BookRow: View {
+    @Environment(Player.self) private var player
+    let book: Item
+    var collection: String? = nil
+    var cover = 60.0
+    var body: some View {
+        NavigationLink(value: book) {
+            HStack(spacing: 12) {
+                Cover(book: book).frame(width: cover)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(book.title).font(.system(.body, design: .serif, weight: .semibold)).lineLimit(2)
+                    Text(book.author).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    if let place = book.place { Text(place).font(.caption2).foregroundStyle(.tint).lineLimit(1) }
+                    if let m = player.marks[book.id] { ProgressView(value: m.progress).frame(maxWidth: 160) }
+                }
+            }
+        }
+        .modifier(BookActions(book: book, collection: collection))
+    }
+}
+
+// Grid or list, chosen on the Library and Collections pages and remembered.
+struct LayoutPicker: View {
+    @Binding var layout: String
+    var body: some View {
+        Picker("View as", selection: $layout) {
+            Label("Grid", systemImage: "square.grid.2x2").tag("grid")
+            Label("List", systemImage: "list.bullet").tag("list")
+        }
+    }
+}
+
 // Squares in rows that fill the width; the Cover size setting decides how many fit across.
 // Built from rows rather than LazyVGrid so that jumping to an item lands on it reliably.
 struct TileGrid<Element: Identifiable, Tile: View>: View where Element.ID == String {
@@ -270,6 +317,7 @@ struct LibraryTab: View {
     @Environment(Downloads.self) private var downloads
     @AppStorage("sort") private var sort = "Title"
     @AppStorage("filter") private var filter = "All"
+    @AppStorage("libraryLayout") private var layout = "grid"
     @State private var search = ""
     @State private var jump: String?
     @State private var letter: String?   // shown big in the middle while scrubbing
@@ -301,10 +349,14 @@ struct LibraryTab: View {
     var body: some View {
         NavigationStack {
             let list = shown
-            ScrollView {
-                if list.isEmpty { Text("No books to show.").foregroundStyle(.secondary).padding(.top, 80) }
-                BookGrid(books: list, jump: jump).padding().padding(.trailing, 14)
+            Group {
+                if layout == "list" {
+                    BookList(books: list, jump: jump).contentMargins(.trailing, 22, for: .scrollContent)
+                } else {
+                    ScrollView { BookGrid(books: list, jump: jump).padding().padding(.trailing, 14) }
+                }
             }
+            .overlay { if list.isEmpty { Text("No books to show.").foregroundStyle(.secondary) } }
             .overlay(alignment: .trailing) {
                 if sort == "Title" || sort == "Author" {
                     Scrubber(pick: { l in letter = l; jump = target(l, list) }, end: { letter = nil; jump = nil })
@@ -327,6 +379,7 @@ struct LibraryTab: View {
             .toolbar {
                 NavigationLink { DownloadsView(list: false) } label: { DownloadBadge() }
                 Menu {
+                    LayoutPicker(layout: $layout)
                     Picker("Sort by", selection: $sort) { ForEach(["Title", "Author", "Recently added", "Release date", "Rating"], id: \.self) { Text($0) } }
                     Picker("Show", selection: $filter) { ForEach(["All", "In progress", "Not started", "Unfinished", "Finished", "Downloaded", "Not in a collection"], id: \.self) { Text($0) } }
                 } label: { Image(systemName: "line.3.horizontal.decrease.circle") }
@@ -375,7 +428,7 @@ struct Scrubber: View {
     }
 }
 
-// Notices every tap on the tab bar, including a second tap on the tab already open.
+// Notices a second tap on the tab already open, to take that tab back to its start.
 struct TabTap: UIViewControllerRepresentable {
     let onTap: (Int) -> Void
     func makeUIViewController(context: Context) -> TabProbe { TabProbe(onTap: onTap) }
@@ -393,7 +446,9 @@ final class TabProbe: UIViewController, UITabBarControllerDelegate {
         tabs.delegate = self
     }
     func tabBarController(_ tabs: UITabBarController, shouldSelect vc: UIViewController) -> Bool {
-        if let i = tabs.viewControllers?.firstIndex(of: vc) { onTap(i) }
+        // Only a second tap on the tab already open resets it. Resetting the tab being switched to rebuilt it
+        // mid-switch, and the tab bar fell back to Home.
+        if vc === tabs.selectedViewController, let i = tabs.viewControllers?.firstIndex(of: vc) { onTap(i) }
         return Self.original?.tabBarController?(tabs, shouldSelect: vc) ?? true
     }
     override func responds(to s: Selector!) -> Bool { super.responds(to: s) || (Self.original?.responds(to: s) ?? false) }

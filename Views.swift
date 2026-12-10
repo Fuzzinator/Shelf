@@ -99,6 +99,7 @@ struct LibraryView: View {
     @State private var showSettings = false
     @AppStorage("accent") private var accent = "Plum"
     @State private var resets = [0, 0, 0, 0]
+    @State private var tab = 0   // explicit, so rebuilding a tab can't bounce you to Home
     @Environment(\.scenePhase) private var phase
     @State private var sort = "Title"
     @State private var error: String?
@@ -116,16 +117,18 @@ struct LibraryView: View {
         plex.collected = members
     }
     var body: some View {
-        TabView {
+        TabView(selection: $tab) {
         HomeView(settings: { showSettings = true }, reload: load)
             .id(resets[0])
             .background(TabTap { resets[$0] += 1 })
             .modifier(MiniPlayer())
             .tabItem { Label("Home", systemImage: "house") }
+            .tag(0)
         LibraryTab(reload: load)
             .id(resets[1])
             .modifier(MiniPlayer())
             .tabItem { Label("Library", systemImage: "books.vertical") }
+            .tag(1)
         NavigationStack {
             BrowseView(title: "Collections", path: "/library/sections/\(plex.library ?? "")/collections", showDownloads: true)
                 .navigationDestination(for: Item.self) { BookView(book: $0) }
@@ -133,6 +136,7 @@ struct LibraryView: View {
             .id("collections-\(plex.library ?? "")-\(resets[2])")
             .modifier(MiniPlayer())
             .tabItem { Label("Collections", systemImage: "square.stack") }
+            .tag(2)
         if plex.isOwner {
         NavigationStack {
             BrowseView(title: "Folders", path: "/library/sections/\(plex.library ?? "")/folder")
@@ -141,6 +145,7 @@ struct LibraryView: View {
             .id("folders-\(plex.library ?? "")-\(resets[3])")
             .modifier(MiniPlayer())
             .tabItem { Label("Folders", systemImage: "folder") }
+            .tag(3)
         }
         }
         .alert(player.notice ?? "", isPresented: Binding(get: { player.notice != nil }, set: { if !$0 { player.notice = nil } })) {}

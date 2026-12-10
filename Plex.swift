@@ -322,14 +322,40 @@ struct PlexError: LocalizedError {
             "X-Plex-Client-Profile-Extra": "add-transcode-target(type=musicProfile&context=streaming&protocol=hls&container=mpegts&audioCodec=aac)"
         ], token: token)
     }
-    // Asks the server to convert a track to a smaller MP3 file, sent as one plain download.
-    func smallCopy(_ track: Item, kbps: Int) -> URL {
-        url(base!, "/music/:/transcode/universal/start.mp3", [
-            "path": "/library/metadata/\(track.id)", "mediaIndex": "0", "partIndex": "0", "protocol": "http",
-            "directPlay": "0", "directStream": "0", "musicBitrate": "\(kbps)", "session": UUID().uuidString,
-            "X-Plex-Client-Identifier": clientID, "X-Plex-Product": "Shelf", "X-Plex-Platform": "iOS",
+    // Smaller downloads: the server converts a track to one MP3 file.
+    // Plex picks its conversion rules from the platform, and "iOS" has none for a plain MP3 download, so this asks for
+    // the Generic profile plus an MP3 target. The session is fixed per track, because Plex refuses (400) a second
+    // session for a track it is already converting, which is what every retry used to do.
+    private func smallCopyQuery(_ track: Item, kbps: Int) -> [String: String] {
+        let session = "shelf-\(clientID.prefix(8))-\(track.id)-\(kbps)"
+        return [
+            "path": "/library/metadata/\(track.id)", "mediaIndex": "0", "partIndex": "0", "offset": "0",
+            "protocol": "http", "directPlay": "0", "directStream": "0", "directStreamAudio": "0", "hasMDE": "1",
+            "musicBitrate": "\(kbps)", "maxAudioBitrate": "\(kbps)",
+            "session": session, "X-Plex-Session-Identifier": session,
+            "X-Plex-Client-Identifier": clientID, "X-Plex-Product": "Shelf", "X-Plex-Version": "1.0",
+            "X-Plex-Platform": "Generic", "X-Plex-Client-Profile-Name": "Generic",
             "X-Plex-Client-Profile-Extra": "add-transcode-target(type=musicProfile&context=streaming&protocol=http&container=mp3&audioCodec=mp3)"
-        ], token: token)
+        ]
+    }
+    // Asks Plex whether it can make the smaller copy, and sets up the session the download then uses.
+    func prepareSmallCopy(_ track: Item, kbps: Int) async throws {
+        struct Decision: Decodable {
+            struct Box: Decodable { var generalDecisionCode, transcodeDecisionCode: Int?; var generalDecisionText, transcodeDecisionText: String? }
+            let MediaContainer: Box
+        }
+        let d: Data
+        do { d = try await data(url(base!, "/music/:/transcode/universal/decision", smallCopyQuery(track, kbps: kbps), token: token)) }
+        catch let e as PlexError { throw TitleError(errorDescription: "Plex couldn’t start converting this book (error \(e.status)).") }
+        guard let box = (try? JSONDecoder().decode(Decision.self, from: d))?.MediaContainer else { return }
+        let general = box.generalDecisionCode ?? 1000, convert = box.transcodeDecisionCode ?? 1001
+        if general >= 2000 || convert >= 2000 {
+            let why = [box.transcodeDecisionText, box.generalDecisionText].compactMap { $0 }.first ?? "No reason given."
+            throw TitleError(errorDescription: "Plex can’t make a smaller copy: \(why)")
+        }
+    }
+    func smallCopy(_ track: Item, kbps: Int) -> URL {
+        url(base!, "/music/:/transcode/universal/start.mp3", smallCopyQuery(track, kbps: kbps), token: token)
     }
     func setPlayed(_ played: Bool, track: Item) async throws {
         _ = try await data(url(base!, played ? "/:/scrobble" : "/:/unscrobble",

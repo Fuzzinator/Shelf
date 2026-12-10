@@ -28,6 +28,8 @@ struct BrowseView: View {
     @State private var renaming: Node?
     @State private var newName = ""
     @State private var deleting: String?
+    @AppStorage("collectionsLayout") private var layout = "grid"
+    @AppStorage("coverSize") private var coverSize = 150.0
     private var collectionID: String? {
         path.hasPrefix("/library/collections/") ? path.split(separator: "/").dropFirst(2).first.map(String.init) : nil
     }
@@ -39,11 +41,17 @@ struct BrowseView: View {
     private var tiles: Bool { !nodes.isEmpty && nodes.allSatisfy { $0.type == "album" || $0.type == "collection" } }
 
     var body: some View {
-        Group { if tiles { grid } else { list } }
+        Group { if tiles && layout == "grid" { grid } else { list } }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(showDownloads || title == "Folders" ? .large : .inline)
         .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
-        .toolbar { if showDownloads { NavigationLink { DownloadsView(list: false, onlyCollected: true) } label: { DownloadBadge() } } }
+        .toolbar {
+            if showDownloads { NavigationLink { DownloadsView(list: false, onlyCollected: true) } label: { DownloadBadge() } }
+            if tiles {
+                Menu { LayoutPicker(layout: $layout) } label: { Image(systemName: layout == "grid" ? "square.grid.2x2" : "list.bullet") }
+                    .accessibilityLabel("View as")
+            }
+        }
         .alert("Rename collection", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { c in
             TextField("Name", text: $newName)
             Button("Save") { change { try await plex.renameCollection(c.ratingKey ?? "", to: newName) } }
@@ -130,7 +138,7 @@ struct BrowseView: View {
                     }
                 } else {
                     NavigationLink { BrowseView(title: n.title, path: n.key) } label: {
-                        if let item = n.item { row(item, n.title, nil) }
+                        if let item = n.item { row(item, n.title, n.childCount.map { $0 == 1 ? "1 book" : "\($0) books" }) }
                         else { Label(n.title, systemImage: "folder") }
                     }
                     .swipeActions {
@@ -147,7 +155,7 @@ struct BrowseView: View {
     }
     private func row(_ item: Item, _ name: String, _ detail: String?) -> some View {
         HStack(spacing: 12) {
-            Cover(book: item).frame(width: 56)
+            Cover(book: item).frame(width: coverSize * 0.4)
             VStack(alignment: .leading) {
                 Text(name).font(.system(.body, design: .serif, weight: .semibold))
                 if let detail { Text(detail).font(.caption).foregroundStyle(.secondary) }

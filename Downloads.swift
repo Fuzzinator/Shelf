@@ -60,12 +60,16 @@ struct Failure: Identifiable { let book: Item; let tracks: [Item]; let message: 
                         guard let key = t.Media?.first?.Part.first?.key else { throw URLError(.fileDoesNotExist) }
                         // A converted file's size isn't known in advance, so estimate it for the progress bar.
                         let estimate = kbps > 0 ? Int64(Double(t.duration ?? 0) / 1000 * Double(kbps) * 125) : 0
+                        if kbps > 0 { try await plex.prepareSmallCopy(t, kbps: kbps) }
                         try await Fetcher.shared.download({
                             var request = URLRequest(url: kbps > 0 ? plex.smallCopy(t, kbps: kbps) : plex.media(key))
                             request.allowsExpensiveNetworkAccess = Prefs.d.bool(forKey: "cellDownloads")
+                            request.setValue(plex.clientID, forHTTPHeaderField: "X-Plex-Client-Identifier")
+                            request.setValue("Shelf", forHTTPHeaderField: "X-Plex-Product")
                             return request
                         }, to: target, estimate: estimate, beforeRetry: { attempt in
                             if attempt >= 2 { try? await plex.reconnect() }
+                            if kbps > 0 { try? await plex.prepareSmallCopy(t, kbps: kbps) }
                         }) { fraction in
                             Task { @MainActor in self.progress[book.id] = (start + fraction * lengths[i]) / total }
                         }
@@ -80,7 +84,7 @@ struct Failure: Identifiable { let book: Item; let tracks: [Item]; let message: 
             } catch {
                 if !Task.isCancelled {
                     var message = Self.explain(error)
-                    if kbps > 0, error is PlexError { message += " Your server may not be able to make smaller copies. Try Original in Settings › Downloads." }
+                    if kbps > 0, error is PlexError || error is TitleError { message += " You can switch to Original in Settings › Downloads." }
                     failed[book.id] = Failure(book: book, tracks: tracks, message: message)
                     self.error = "Download stopped: \(message)"
                 }
