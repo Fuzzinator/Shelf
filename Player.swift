@@ -42,6 +42,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     private var plex: Plex?
     private var artwork: MPMediaItemArtwork?
     private var ticks = 0
+    private var autoTried: Set<String> = []   // books whose next book was already looked for
 
     init() {
         Prefs.register()
@@ -117,14 +118,20 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         if let local = Downloads.local(book?.id ?? "", tracks[i]) {
             source = local   // a downloaded file always wins; no data is used
         } else {
+            if Mode.offline {
+                av.replaceCurrentItem(with: nil); playing = false
+                notice = "Offline mode is on, so only downloaded books play. Turn it off in Settings to stream."
+                return
+            }
             let mobile = Net.shared.expensive
             if mobile && !Prefs.d.bool(forKey: "cellStream") {
                 av.replaceCurrentItem(with: nil); playing = false
                 notice = "Streaming on mobile data is off. Change it in Settings or play a download."
                 return
             }
-            let kbps = Prefs.d.integer(forKey: "cellQuality")
-            source = mobile && kbps > 0 ? plex.transcode(tracks[i], kbps: kbps) : plex.media(key)
+            // Low data mode streams small on any network; otherwise only mobile data uses the chosen quality.
+            let kbps = Mode.lowData ? Mode.lowDataKbps : mobile ? Prefs.d.integer(forKey: "cellQuality") : 0
+            source = kbps > 0 ? plex.transcode(tracks[i], kbps: kbps) : plex.media(key)
         }
         let item = AVPlayerItem(url: source)
         item.audioTimePitchAlgorithm = .timeDomain
@@ -174,7 +181,25 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         ticks += 1
         if ticks % 20 == 0 { save() }                  // every 10 s, on the phone
         if ticks % 60 == 0 { report("playing") }       // every 30 s, to Plex
+        if ticks % 60 == 30 { downloadNext() }         // every 30 s
         if let end = sleepAt, Date() >= end { sleepAt = nil; pause() }
+    }
+    // Once you're near the end of a book, downloads the next one in its collection, if that's turned on.
+    // On mobile data it waits for Wi‑Fi, unless downloading on mobile data is allowed and low data mode is off.
+    private func downloadNext() {
+        guard Prefs.d.bool(forKey: "autoNext"), !Mode.offline, let book, let plex, let downloads = Downloads.current,
+              !autoTried.contains(book.id) else { return }
+        let total = tracks.reduce(0.0) { $0 + Double($1.duration ?? 0) / 1000 }
+        let done = tracks.prefix(index).reduce(time) { $0 + Double($1.duration ?? 0) / 1000 }
+        guard total > 0, done / total * 100 >= Double(Prefs.d.integer(forKey: "autoNextAt")) else { return }
+        if Net.shared.expensive && !(Prefs.d.bool(forKey: "cellDownloads") && !Mode.lowData) { return }
+        autoTried.insert(book.id)
+        guard let next = plex.nextInCollection(after: book.id, skip: { self.finished($0) }),
+              downloads.saved[next.id] == nil, downloads.active[next.id] == nil else { return }
+        Task {
+            guard let t = try? await plex.tracks(next) else { autoTried.remove(book.id); return }
+            downloads.start(next, tracks: t, plex: plex)
+        }
     }
     private func finished() {
         report("stopped")

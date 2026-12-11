@@ -89,10 +89,12 @@ struct PlexError: LocalizedError {
     }
     func media(_ path: String) -> URL { url(base!, path, token: token) }
     func art(_ item: Item) -> URL? {
-        guard let base, let thumb = item.thumb else { return nil }
-        return url(base, "/photo/:/transcode", ["url": thumb, "width": "600", "height": "600", "minSize": "1"], token: token)
+        guard !Mode.offline, let base, let thumb = item.thumb else { return nil }
+        let side = Mode.lowData ? "300" : "600"
+        return url(base, "/photo/:/transcode", ["url": thumb, "width": side, "height": side, "minSize": "1"], token: token)
     }
     private func data(_ u: URL, method: String = "GET", timeout: Double = 30) async throws -> Data {
+        if Mode.offline { throw OfflineError() }
         var r = URLRequest(url: u, timeoutInterval: timeout)
         r.httpMethod = method
         r.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -189,7 +191,7 @@ struct PlexError: LocalizedError {
         d.set(s.base, forKey: "base"); d.set(s.token, forKey: "token"); d.set(s.library, forKey: "library")
         d.set(s.server, forKey: "server"); d.set(s.serverName, forKey: "serverName"); d.set(s.owned, forKey: "owner")
         Scope.server = Scope.name(for: s.server)
-        known = [:]; searchText = [:]; collected = []; suggestions = []
+        known = [:]; searchText = [:]; collected = []; collectionBooks = []; suggestions = []
     }
     func books() async throws -> [Item] {
         let b: Box<Items> = try await get(url(base!, "/library/sections/\(library!)/all", ["type": "9"], token: token))
@@ -275,6 +277,7 @@ struct PlexError: LocalizedError {
     var isOwner = UserDefaults.standard.bool(forKey: "owner")
     var searchText: [String: String] = [:]
     var collected: Set<String> = []
+    var collectionBooks: [[String]] = []   // each collection's books, in the collection's order
     var revision = 0   // bumped after an edit so screens reload
     var known: [String: Item] = [:]   // books with their cleaned titles
     func info(_ id: String) async throws -> FileInfo? {
@@ -409,5 +412,26 @@ struct PlexError: LocalizedError {
     func signOut() {
         ["account", "base", "token", "library", "manual"].forEach { UserDefaults.standard.removeObject(forKey: $0) }
         accountToken = nil; base = nil; library = nil; token = ""; sources = []
+    }
+}
+
+extension Plex {
+    // The next book to read after this one, from a collection it's in. Series numbers ("Book 3") set the
+    // order when Shelf found them; otherwise it's the collection's own order. Books `skip` says no to
+    // (finished ones) are passed over.
+    func nextInCollection(after id: String, skip: (Item) -> Bool) -> Item? {
+        func number(_ b: Item) -> Double? { b.place?.components(separatedBy: "· Book ").last.flatMap { Double($0) } }
+        for list in collectionBooks where list.contains(id) {
+            let books = list.compactMap { known[$0] }
+            guard let current = books.first(where: { $0.id == id }) else { continue }
+            let after: [Item]
+            if let n = number(current), books.filter({ number($0) != nil }).count > 1 {
+                after = books.filter { (number($0) ?? -1) > n }.sorted { (number($0) ?? 0) < (number($1) ?? 0) }
+            } else {
+                after = Array(books.drop { $0.id != id }.dropFirst())
+            }
+            if let next = after.first(where: { !skip($0) }) { return next }
+        }
+        return nil
     }
 }

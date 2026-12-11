@@ -1,6 +1,7 @@
 import SwiftUI
 
 @main struct ShelfApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var plex = Plex()
     @State private var player = Player()
     @State private var downloads = Downloads()
@@ -92,11 +93,13 @@ struct LibraryView: View {
     @Environment(Plex.self) private var plex
     @Environment(Player.self) private var player
     @Environment(Downloads.self) private var downloads
-    @State private var offlineOnly = false
+    @AppStorage("offline") private var offline = false
+    @State private var askOffline = false   // "You're offline. Turn on offline mode?"
+    @State private var askOnline = false    // "You're back online. Turn it off?"
+    @State private var asked = false        // asked already while this connection is down
     @State private var books: [Item] = []
     @State private var series: [Series] = []
     @State private var search = ""
-    @State private var showSettings = false
     @AppStorage("accent") private var accent = "Plum"
     @State private var resets = [0, 0, 0, 0]
     @State private var tab = 0   // explicit, so rebuilding a tab can't bounce you to Home
@@ -108,17 +111,21 @@ struct LibraryView: View {
     private func index(_ paths: [String: [(file: String, title: String)]]) async {
         var text = paths.mapValues { $0.first?.file ?? "" }
         var members: Set<String> = []
+        var lists: [[String]] = []
         for c in (try? await plex.browse("/library/sections/\(plex.library ?? "")/collections")) ?? [] {
+            var list: [String] = []
             for n in (try? await plex.browse(c.key)) ?? [] {
-                if let id = n.ratingKey { text[id, default: ""] += " " + c.title; members.insert(id) }
+                if let id = n.ratingKey { text[id, default: ""] += " " + c.title; members.insert(id); list.append(id) }
             }
+            lists.append(list)
         }
         plex.searchText = text
         plex.collected = members
+        plex.collectionBooks = lists
     }
     var body: some View {
         TabView(selection: $tab) {
-        HomeView(settings: { showSettings = true }, reload: load)
+        HomeView(reload: load)
             .id(resets[0])
             .background(TabTap { resets[$0] += 1 })
             .modifier(MiniPlayer())
@@ -137,45 +144,85 @@ struct LibraryView: View {
             .modifier(MiniPlayer())
             .tabItem { Label("Collections", systemImage: "square.stack") }
             .tag(2)
-        if plex.isOwner {
         NavigationStack {
-            BrowseView(title: "Folders", path: "/library/sections/\(plex.library ?? "")/folder")
+            SettingsView()
                 .navigationDestination(for: Item.self) { BookView(book: $0) }
         }
-            .id("folders-\(plex.library ?? "")-\(resets[3])")
+            .id("settings-\(resets[3])")
             .modifier(MiniPlayer())
-            .tabItem { Label("Folders", systemImage: "folder") }
+            .tabItem { Label("Settings", systemImage: "gearshape") }
             .tag(3)
-        }
         }
         .id(plex.sourceID)   // a different library starts every tab fresh
         .alert(player.notice ?? "", isPresented: Binding(get: { player.notice != nil }, set: { if !$0 { player.notice = nil } })) {}
         .task(id: plex.sourceID) { books = []; series = []; loading = true; await load() }
-        .sheet(isPresented: $showSettings) {
-            NavigationStack { SettingsView().toolbar { Button("Done") { showSettings = false } } }.tint(palette[accent])
-        }
         .onChange(of: phase) { if phase == .active { Task { await player.sync(plex, books: Array(plex.known.values), force: false) } } }
         .alert("Remove this download?", isPresented: Binding(get: { player.removal != nil }, set: { if !$0 { player.removal = nil } }), presenting: player.removal) { b in
             Button("Remove", role: .destructive) { downloads.remove(b.id) }
             Button("Cancel", role: .cancel) {}
         } message: { Text("Are you sure you want to delete the download of \($0.title)? This cannot be undone.") }
         .onChange(of: plex.revision) { Task { await load() } }
+        .onChange(of: Net.shared.online) { _, online in
+            if online {
+                asked = false
+                if offline && Prefs.d.bool(forKey: "offlineFromPrompt") { askOnline = true }
+                else if !offline && plex.known.isEmpty { Task { await load() } }
+            } else {
+                // Wait a moment, so a brief blip while switching networks doesn't ask.
+                Task {
+                    try? await Task.sleep(for: .seconds(2))
+                    if !Net.shared.online { offerOffline() }
+                }
+            }
+        }
+        .onChange(of: offline) {
+            if !offline { Prefs.d.set(false, forKey: "offlineFromPrompt") }
+            Task { await load() }
+        }
+        .alert("You’re offline", isPresented: $askOffline) {
+            Button("Turn On Offline Mode") { Prefs.d.set(true, forKey: "offlineFromPrompt"); offline = true }
+            Button("Not Now", role: .cancel) {}
+        } message: {
+            Text("Shelf can’t reach the internet or your Plex server. Offline mode shows your downloaded books and stops trying to connect. You can change it any time in Settings.")
+        }
+        .alert("You’re back online", isPresented: $askOnline) {
+            Button("Turn Off Offline Mode") { offline = false }
+            Button("Stay Offline", role: .cancel) {}
+        } message: {
+            Text("Turn off offline mode to see your whole library and sync your listening progress?")
+        }
+    }
+    // Asks once per lost connection. Returns false if it didn't ask.
+    @discardableResult private func offerOffline() -> Bool {
+        guard !offline, !asked else { return false }
+        asked = true
+        askOffline = true
+        return true
     }
     private func load() async {
+        if offline {
+            // Only what's on the phone: downloaded books, and no requests to the server.
+            books = downloads.saved.values.map(\.book); series = []
+            plex.known = [:]; plex.suggestions = []; plex.searchText = [:]; plex.collected = []
+            error = nil; loading = false
+            return
+        }
         // Every track in the library, fetched once here and shared (it can be several megabytes).
         var paths: [String: [(file: String, title: String)]] = [:]
         do {
             let raw: [Item]
             do { raw = try await plex.books() }
             catch { try await plex.reconnect(); raw = try await plex.books() }
-            paths = (try? await plex.paths()) ?? [:]
+            // Every track's file path can be several megabytes, so low data mode skips it.
+            paths = Mode.lowData ? [:] : ((try? await plex.paths()) ?? [:])
             (books, series) = Series.build(plex.renamed(raw), paths: paths)
             plex.suggestions = series
             plex.known = Dictionary(books.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-            error = nil
+            error = nil; asked = false
             player.update(plex.known)
+            downloads.resume(plex: plex)
             downloads.update(plex.known, plex: plex)
-        } catch { player.notice = "Can’t reach your server. Downloaded books still play." }
+        } catch { if !offline && !offerOffline() { player.notice = "Can’t reach your server. Downloaded books still play." } }
         loading = false
         if let s = try? await plex.servers().first(where: { $0.id == plex.server }) {
             plex.isOwner = s.owned == true
@@ -459,6 +506,42 @@ struct AddSourceView: View {
             busy = true; error = nil
             do { try await work() } catch { self.error = "Couldn’t reach that server. \(error.localizedDescription)" }
             busy = false
+        }
+    }
+}
+
+// Shown at the top of Home, Library and Collections while offline mode is on, in the accent color so it's
+// hard to miss. Tapping it offers to turn offline mode off.
+struct OfflineBanner: View {
+    @AppStorage("offline") private var offline = false
+    @State private var asking = false
+    var body: some View {
+        if offline {
+            Button { asking = true } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "icloud.slash.fill").font(.body.weight(.semibold))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Offline mode is on").font(.subheadline.weight(.semibold))
+                        Text("Showing downloaded books · Tap to turn off").font(.caption).opacity(0.9)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.caption.weight(.bold)).opacity(0.8)
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .background(.tint, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Offers to turn off offline mode")
+            .padding(.horizontal).padding(.vertical, 6)
+            .background(.background)
+            .confirmationDialog("Turn off offline mode?", isPresented: $asking, titleVisibility: .visible) {
+                Button("Turn Off Offline Mode") { offline = false }
+                Button("Stay Offline", role: .cancel) {}
+            } message: {
+                Text("Shelf will reconnect to your server, show your whole library and sync your listening progress.")
+            }
         }
     }
 }

@@ -167,7 +167,7 @@ struct SuggestedView: View {
                         let book = plex.known[e.id] ?? e.book
                         HStack(spacing: 12) {
                             Cover(book: book).frame(width: 52)
-                            Text("\(e.number). \(book.title)")
+                            Text("\(e.shown). \(book.title)")
                             Spacer()
                             Button { inspecting = book } label: { Image(systemName: "info.circle") }
                                 .buttonStyle(.borderless).accessibilityLabel("Book info")

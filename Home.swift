@@ -251,9 +251,9 @@ struct HomeView: View {
     @Environment(Player.self) private var player
     @Environment(Downloads.self) private var downloads
     @AppStorage("homeHidden") private var hidden = ""
+    @AppStorage("offline") private var offline = false
     @AppStorage("coverSize") private var size = 150.0
     @State private var search = ""
-    let settings: () -> Void
     let reload: () async -> Void
     private let names = ["Continue listening", "Recently added", "Recently released", "Finished"]
 
@@ -264,6 +264,7 @@ struct HomeView: View {
             return player.marks.values.sorted { $0.date > $1.date }
                 .filter { !player.finished($0.book) }
                 .compactMap { plex.known[$0.book.id] ?? (plex.known.isEmpty || $0.book.folder != nil ? $0.book : nil) }
+                .filter { !offline || downloads.saved[$0.id] != nil }
         case "Recently added": return Array(all.sorted { ($0.addedAt ?? 0) > ($1.addedAt ?? 0) }.prefix(20))
         case "Recently released": return Array(all.sorted { ($0.originallyAvailableAt ?? "") > ($1.originallyAvailableAt ?? "") }.prefix(20))
         default: return all.filter { player.finished($0) }.sorted(by: byTitle)
@@ -291,15 +292,15 @@ struct HomeView: View {
                     }
                 }.padding()
             }
+            .safeAreaInset(edge: .top, spacing: 0) { OfflineBanner() }
             .navigationTitle("Home")
             .toolbarTitleMenu { if plex.sources.count > 1 { SourceMenu() } }
             .navigationDestination(for: Item.self) { BookView(book: $0) }
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search books")
             .refreshable { await reload() }
             .toolbar {
-                ToolbarItemGroup(placement: .topBarLeading) {
-                    Button(action: settings) { Image(systemName: "gearshape") }
-                    if plex.sources.count > 1 {
+                if plex.sources.count > 1 {
+                    ToolbarItem(placement: .topBarLeading) {
                         Menu { SourceMenu() } label: { Image(systemName: "books.vertical.circle") }.accessibilityLabel("Switch library")
                     }
                 }
@@ -324,6 +325,7 @@ struct LibraryTab: View {
     @AppStorage("sort") private var sort = "Title"
     @AppStorage("filter") private var filter = "All"
     @AppStorage("libraryLayout") private var layout = "grid"
+    @AppStorage("offline") private var offline = false
     @State private var search = ""
     @State private var jump: String?
     @State private var letter: String?   // shown big in the middle while scrubbing
@@ -362,22 +364,20 @@ struct LibraryTab: View {
                     ScrollView { BookGrid(books: list, jump: jump).padding().padding(.trailing, 14) }
                 }
             }
-            .overlay { if list.isEmpty { Text("No books to show.").foregroundStyle(.secondary) } }
+            .overlay {
+                if list.isEmpty {
+                    Text(offline ? "No downloaded books.\nTurn off offline mode in Settings to see your library." : "No books to show.")
+                        .multilineTextAlignment(.center).foregroundStyle(.secondary).padding()
+                }
+            }
             .overlay(alignment: .trailing) {
                 if sort == "Title" || sort == "Author" {
                     Scrubber(pick: { l in letter = l; jump = target(l, list) }, end: { letter = nil; jump = nil })
                 }
             }
-            .overlay {
-                if let letter {
-                    Text(letter).font(.system(size: 44, weight: .bold, design: .rounded)).foregroundStyle(.tint)
-                        .frame(width: 84, height: 84)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
-                        .transition(.opacity.combined(with: .scale(scale: 0.8)))
-                        .allowsHitTesting(false)
-                }
-            }
+            .overlay { ScrubLetter(letter: letter) }
             .animation(.easeOut(duration: 0.15), value: letter)
+            .safeAreaInset(edge: .top, spacing: 0) { OfflineBanner() }
             .navigationTitle(plex.sources.count > 1 ? plex.current?.libraryTitle ?? "Library" : "Library")
             .toolbarTitleMenu { if plex.sources.count > 1 { SourceMenu() } }
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search books")
@@ -394,15 +394,32 @@ struct LibraryTab: View {
             }
         }
     }
-    // The first book whose first letter is at or after the tapped letter.
     private func target(_ letter: String, _ list: [Item]) -> String? {
-        func initial(_ b: Item) -> Character? {
-            let name = (sort == "Author" ? b.author : b.title).folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil).uppercased()
-            return name.first { $0.isLetter || $0.isNumber }
+        jumpTarget(letter, list) { sort == "Author" ? $0.author : $0.title }
+    }
+}
+
+// The first item whose name starts at or after the tapped letter, in a list sorted by that name.
+func jumpTarget<E: Identifiable>(_ letter: String, _ list: [E], name: (E) -> String) -> String? where E.ID == String {
+    func initial(_ e: E) -> Character? {
+        name(e).folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil).uppercased().first { $0.isLetter || $0.isNumber }
+    }
+    if letter == "#" { return (list.first { e in initial(e).map { !$0.isLetter } ?? true } ?? list.first)?.id }
+    let want = Character(letter)
+    return (list.first { e in initial(e).map { $0.isLetter && $0 >= want } ?? false } ?? list.last)?.id
+}
+
+// The big letter shown in the middle of the screen while scrubbing.
+struct ScrubLetter: View {
+    let letter: String?
+    var body: some View {
+        if let letter {
+            Text(letter).font(.system(size: 44, weight: .bold, design: .rounded)).foregroundStyle(.tint)
+                .frame(width: 84, height: 84)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+                .transition(.opacity.combined(with: .scale(scale: 0.8)))
+                .allowsHitTesting(false)
         }
-        if letter == "#" { return (list.first { b in initial(b).map { !$0.isLetter } ?? true } ?? list.first)?.id }
-        let want = Character(letter)
-        return (list.first { b in initial(b).map { $0.isLetter && $0 >= want } ?? false } ?? list.last)?.id
     }
 }
 

@@ -53,7 +53,7 @@ extension Player {
 
     // Coming back to the app syncs at most every 10 minutes; each sync downloads recent listening for many books.
     func sync(_ plex: Plex, books: [Item], force: Bool) async {
-        guard Prefs.d.bool(forKey: "syncProgress"), !books.isEmpty else { return }
+        guard Prefs.d.bool(forKey: "syncProgress"), !Mode.offline, !books.isEmpty else { return }
         let last = Prefs.d.double(forKey: Scope.key("lastSync"))
         if !force && Date().timeIntervalSince1970 - last < 600 { return }
         Prefs.d.set(Date().timeIntervalSince1970, forKey: Scope.key("lastSync"))

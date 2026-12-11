@@ -8,7 +8,7 @@ struct Node: Decodable, Identifiable {
     var Media: [Item.Medium]?
     var id: String { key }
     var item: Item? {
-        ratingKey.map { Item(ratingKey: $0, title: type == "album" ? Series.split(title).title : title, parentTitle: parentTitle, thumb: thumb, duration: duration, Media: Media) }
+        ratingKey.map { Item(ratingKey: $0, title: title, parentTitle: parentTitle, thumb: thumb, duration: duration, Media: Media) }
     }
     var fileName: String { Media?.first?.Part.first?.file.map { ($0 as NSString).lastPathComponent } ?? title }
 }
@@ -28,6 +28,8 @@ struct BrowseView: View {
     @State private var renaming: Node?
     @State private var newName = ""
     @State private var deleting: String?
+    @State private var jump: String?
+    @State private var letter: String?   // shown big in the middle while scrubbing
     @AppStorage("collectionsLayout") private var layout = "grid"
     @AppStorage("coverSize") private var coverSize = 150.0
     private var collectionID: String? {
@@ -35,13 +37,23 @@ struct BrowseView: View {
     }
 
     private var shownNodes: [Node] {
-        nodes.filter { search.isEmpty || $0.title.localizedStandardContains(search) || $0.fileName.localizedStandardContains(search) }
+        let found = nodes.filter { search.isEmpty || $0.title.localizedStandardContains(search) || $0.fileName.localizedStandardContains(search) }
+        // The Collections page is in A–Z order, so the scrubber can jump through it.
+        return showDownloads ? found.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending } : found
     }
     // Collections and the books in a collection show as squares, like the library. Folders stay a list.
     private var tiles: Bool { !nodes.isEmpty && nodes.allSatisfy { $0.type == "album" || $0.type == "collection" } }
 
     var body: some View {
         Group { if tiles && layout == "grid" { grid } else { list } }
+        .overlay(alignment: .trailing) {
+            if showDownloads && !shownNodes.isEmpty {
+                Scrubber(pick: { l in letter = l; jump = jumpTarget(l, shownNodes) { $0.title } }, end: { letter = nil; jump = nil })
+            }
+        }
+        .overlay { ScrubLetter(letter: letter) }
+        .safeAreaInset(edge: .top, spacing: 0) { if showDownloads { OfflineBanner() } }
+        .animation(.easeOut(duration: 0.15), value: letter)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(showDownloads || title == "Folders" ? .large : .inline)
         .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
@@ -67,14 +79,14 @@ struct BrowseView: View {
         .sheet(item: $inspecting) { InfoView(track: $0) }
         .task(id: plex.revision) {
             do { nodes = try await plex.browse(path); status = nodes.isEmpty ? "Nothing here yet." : nil }
-            catch { status = "Couldn’t load this. Go back and try again." }
+            catch { status = error is OfflineError ? "Offline mode is on. Turn it off in Settings to browse." : "Couldn’t load this. Go back and try again." }
         }
     }
 
     private var grid: some View {
         ScrollView {
             if shownNodes.isEmpty { Text("No matches.").foregroundStyle(.secondary).padding(.top, 80) }
-            TileGrid(items: shownNodes) { n in tile(n) }.padding()
+            TileGrid(items: shownNodes, jump: jump) { n in tile(n) }.padding().padding(.trailing, showDownloads ? 14 : 0)
         }
     }
     @ViewBuilder private func tile(_ n: Node) -> some View {
@@ -108,50 +120,54 @@ struct BrowseView: View {
     }
 
     private var list: some View {
-        List {
-            if let status { Text(status).foregroundStyle(.secondary) }
-            ForEach(shownNodes) { n in
-                if n.type == "album", let book = n.ratingKey.flatMap({ plex.known[$0] }) ?? n.item {
-                    NavigationLink { BookView(book: book) } label: { row(book, book.title, n.parentTitle) }
-                        .modifier(BookActions(book: book, collection: collectionID))
-                } else if n.type == "track" {
-                    HStack {
-                        Button { play(n) } label: { Label(n.fileName, systemImage: "play.circle").frame(maxWidth: .infinity, alignment: .leading) }
-                        Button { inspecting = n.item } label: { Image(systemName: "info.circle") }.accessibilityLabel("File info")
-                    }.buttonStyle(.borderless)
-                    .swipeActions {
-                        if plex.isOwner, let file = n.item {
-                            Button("Delete") { doomed = Doomed(name: n.fileName) { [file] } }.tint(.red)
-                            if let id = n.parentRatingKey { Button("Collect") { pick = Pick(ids: [id], name: "") } }
-                        }
-                    }
-                    .contextMenu {
-                        if plex.isOwner, let file = n.item {
-                            Button("Delete file", systemImage: "trash", role: .destructive) { doomed = Doomed(name: n.fileName) { [file] } }
-                        }
-                        if let id = n.parentRatingKey {
-                            Button("Add book to collection", systemImage: "square.stack") { pick = Pick(ids: [id], name: "") }
-                            if let book = plex.known[id] {
-                                Button("Find Match", systemImage: "magnifyingglass") { matching = book }
+        ScrollViewReader { proxy in
+            List {
+                if let status { Text(status).foregroundStyle(.secondary) }
+                ForEach(shownNodes) { n in
+                    if n.type == "album", let book = n.ratingKey.flatMap({ plex.known[$0] }) ?? n.item {
+                        NavigationLink { BookView(book: book) } label: { row(book, book.title, n.parentTitle) }
+                            .modifier(BookActions(book: book, collection: collectionID))
+                    } else if n.type == "track" {
+                        HStack {
+                            Button { play(n) } label: { Label(n.fileName, systemImage: "play.circle").frame(maxWidth: .infinity, alignment: .leading) }
+                            Button { inspecting = n.item } label: { Image(systemName: "info.circle") }.accessibilityLabel("File info")
+                        }.buttonStyle(.borderless)
+                        .swipeActions {
+                            if plex.isOwner, let file = n.item {
+                                Button("Delete") { doomed = Doomed(name: n.fileName) { [file] } }.tint(.red)
+                                if let id = n.parentRatingKey { Button("Collect") { pick = Pick(ids: [id], name: "") } }
                             }
                         }
-                    }
-                } else {
-                    NavigationLink { BrowseView(title: n.title, path: n.key) } label: {
-                        if let item = n.item { row(item, n.title, n.childCount.map { $0 == 1 ? "1 book" : "\($0) books" }) }
-                        else { Label(n.title, systemImage: "folder") }
-                    }
-                    .swipeActions {
-                        if plex.isOwner, n.ratingKey == nil {
-                            Button("Delete") { doomed = Doomed(name: n.title) { try await files(in: n.key) } }.tint(.red)
-                            Button("Collect") { gather(n) }
+                        .contextMenu {
+                            if plex.isOwner, let file = n.item {
+                                Button("Delete file", systemImage: "trash", role: .destructive) { doomed = Doomed(name: n.fileName) { [file] } }
+                            }
+                            if let id = n.parentRatingKey {
+                                Button("Add book to collection", systemImage: "square.stack") { pick = Pick(ids: [id], name: "") }
+                                if let book = plex.known[id] {
+                                    Button("Find Match", systemImage: "magnifyingglass") { matching = book }
+                                }
+                            }
                         }
+                    } else {
+                        NavigationLink { BrowseView(title: n.title, path: n.key) } label: {
+                            if let item = n.item { row(item, n.title, n.childCount.map { $0 == 1 ? "1 book" : "\($0) books" }) }
+                            else { Label(n.title, systemImage: "folder") }
+                        }
+                        .swipeActions {
+                            if plex.isOwner, n.ratingKey == nil {
+                                Button("Delete") { doomed = Doomed(name: n.title) { try await files(in: n.key) } }.tint(.red)
+                                Button("Collect") { gather(n) }
+                            }
+                        }
+                        .contextMenu { menu(n) }
                     }
-                    .contextMenu { menu(n) }
                 }
             }
+            .listStyle(.plain)
+            .contentMargins(.trailing, showDownloads ? 22 : 0, for: .scrollContent)
+            .onChange(of: jump) { if let jump { proxy.scrollTo(jump, anchor: .top) } }
         }
-        .listStyle(.plain)
     }
     private func row(_ item: Item, _ name: String, _ detail: String?) -> some View {
         HStack(spacing: 12) {

@@ -10,6 +10,9 @@ struct Failure: Identifiable { let book: Item; let tracks: [Item]; let message: 
     var active: [String: Item] = [:]     // downloads in progress
     var failed: [String: Failure] = [:]  // downloads that stopped
     private var jobs: [String: Task<Void, Never>] = [:]
+    // Downloads still to finish, kept on disk so they carry on after Shelf is closed or the phone restarts.
+    private struct Pending: Codable { let book: Item; let tracks: [Item]; let kbps: Int }
+    private var pending: [String: Pending] = [:]
     static weak var current: Downloads?   // lets the player find saved track lists
 
     nonisolated static var store: URL { URL.applicationSupportDirectory.appending(path: "Books") }   // every server
@@ -29,6 +32,7 @@ struct Failure: Identifiable { let book: Item; let tracks: [Item]; let message: 
     init() {
         load()
         Downloads.current = self
+        _ = Fetcher.shared   // picks up downloads iOS kept going while Shelf was closed
         NotificationCenter.default.addObserver(forName: .bookFinished, object: nil, queue: .main) { [weak self] note in
             guard let id = note.object as? String else { return }
             MainActor.assumeIsolated {
@@ -36,10 +40,13 @@ struct Failure: Identifiable { let book: Item; let tracks: [Item]; let message: 
             }
         }
     }
-    func start(_ book: Item, tracks: [Item], plex: Plex) {
+    // kbps: the quality to download at, for picking up an earlier download; otherwise the setting.
+    func start(_ book: Item, tracks: [Item], plex: Plex, kbps: Int? = nil) {
         guard jobs[book.id] == nil, !tracks.isEmpty else { return }
+        if Mode.offline { error = "Offline mode is on. Turn it off in Settings to download."; return }
         progress[book.id] = 0; error = nil; active[book.id] = book; failed[book.id] = nil
-        let kbps = Prefs.d.integer(forKey: "downloadQuality")   // 0 = original file
+        let kbps = kbps ?? Prefs.d.integer(forKey: "downloadQuality")   // 0 = original file
+        pending[book.id] = Pending(book: book, tracks: tracks, kbps: kbps); persistPending()
         UIApplication.shared.isIdleTimerDisabled = true
         jobs[book.id] = Task {
             do {
@@ -62,7 +69,7 @@ struct Failure: Identifiable { let book: Item; let tracks: [Item]; let message: 
                         if kbps > 0 { try await plex.prepareSmallCopy(t, kbps: kbps) }
                         try await Fetcher.shared.download({
                             var request = URLRequest(url: kbps > 0 ? plex.smallCopy(t, kbps: kbps) : plex.media(key))
-                            request.allowsExpensiveNetworkAccess = Prefs.d.bool(forKey: "cellDownloads")
+                            request.allowsExpensiveNetworkAccess = Prefs.d.bool(forKey: "cellDownloads") && !Mode.lowData
                             request.setValue(plex.clientID, forHTTPHeaderField: "X-Plex-Client-Identifier")
                             request.setValue("Shelf", forHTTPHeaderField: "X-Plex-Product")
                             return request
@@ -80,8 +87,10 @@ struct Failure: Identifiable { let book: Item; let tracks: [Item]; let message: 
                 try Task.checkCancellation()
                 saved[book.id] = SavedBook(book: book, tracks: tracks, quality: kbps)
                 persist()
+                pending[book.id] = nil; persistPending()
             } catch {
                 if !Task.isCancelled {
+                    pending[book.id] = nil; persistPending()
                     var message = Self.explain(error)
                     if kbps > 0, error is PlexError || error is TitleError { message += " You can switch to Original in Settings › Downloads." }
                     failed[book.id] = Failure(book: book, tracks: tracks, message: message)
@@ -103,7 +112,7 @@ struct Failure: Identifiable { let book: Item; let tracks: [Item]; let message: 
     }
     private func fetch(_ from: URL, to: URL) async throws {
         var request = URLRequest(url: from)
-        request.allowsExpensiveNetworkAccess = Prefs.d.bool(forKey: "cellDownloads")
+        request.allowsExpensiveNetworkAccess = Prefs.d.bool(forKey: "cellDownloads") && !Mode.lowData
         let (temp, response) = try await URLSession.shared.download(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
         try Task.checkCancellation()
@@ -114,12 +123,13 @@ struct Failure: Identifiable { let book: Item; let tracks: [Item]; let message: 
         for (id, old) in saved {
             guard let fresh = books[id], fresh.title != old.book.title || fresh.thumb != old.book.thumb else { continue }
             saved[id] = SavedBook(book: fresh, tracks: old.tracks, quality: old.quality)
-            if let art = plex.art(fresh) { Task { try? await fetch(art, to: Self.cover(id)) } }
+            if !Mode.lowData, let art = plex.art(fresh) { Task { try? await fetch(art, to: Self.cover(id)) } }
         }
         persist()
     }
     func remove(_ id: String) {
         jobs[id]?.cancel(); failed[id] = nil
+        pending[id] = nil; persistPending()
         try? FileManager.default.removeItem(at: Self.folder(id))
         saved[id] = nil; persist()
     }
@@ -127,7 +137,17 @@ struct Failure: Identifiable { let book: Item; let tracks: [Item]; let message: 
     func load() {
         saved = (try? Data(contentsOf: Self.root.appending(path: "index.json")))
             .flatMap { try? JSONDecoder().decode([String: SavedBook].self, from: $0) } ?? [:]
+        pending = (try? Data(contentsOf: Self.root.appending(path: "queue.json")))
+            .flatMap { try? JSONDecoder().decode([String: Pending].self, from: $0) } ?? [:]
         progress = [:]; active = [:]; failed = [:]
+    }
+    // Carries on downloads that hadn't finished when Shelf was last closed.
+    func resume(plex: Plex) {
+        for p in pending.values where saved[p.book.id] == nil { start(p.book, tracks: p.tracks, plex: plex, kbps: p.kbps) }
+    }
+    private func persistPending() {
+        try? FileManager.default.createDirectory(at: Self.root, withIntermediateDirectories: true)
+        try? JSONEncoder().encode(pending).write(to: Self.root.appending(path: "queue.json"), options: .atomic)
     }
     // Stops every download in progress; their partial files are kept for a retry.
     func stopAll() { jobs.values.forEach { $0.cancel() }; jobs = [:]; progress = [:]; active = [:] }
@@ -138,42 +158,140 @@ struct Failure: Identifiable { let book: Item; let tracks: [Item]; let message: 
     }
 }
 
-// Resumable downloads. A background session can't reach servers on your local network,
-// so this uses a normal session, and continues partial files with HTTP Range requests.
-final class Fetcher: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+// Resumable downloads that keep going after you leave Shelf.
+// While Shelf is open, files come through a normal session: it reaches servers on your local network
+// reliably and continues partial files with HTTP Range requests. When you leave the app, each download in
+// progress moves to a background session, which iOS keeps running while Shelf is suspended, and which wakes
+// Shelf when a file is done so it can start the next one. If the background session can't reach the server
+// (this happens on some local networks), that file waits and carries on the next time Shelf is open.
+final class Fetcher: NSObject, URLSessionDataDelegate, URLSessionDownloadDelegate, @unchecked Sendable {
     static let shared = Fetcher()
+    private struct Handoff: Error {}        // moved to the background session
+    private struct Unreachable: Error {}    // the background session couldn't get through
+
     private final class Job {
         let part: URL; let dest: URL; let progress: (Double) -> Void; let done: CheckedContinuation<Void, Error>
         var handle: FileHandle?; var offset: Int64; var total: Int64 = 0; var failure: Error?; var complete = false; var reported = -1.0
         var estimate: Int64 = 0   // used for progress only when the server doesn't send a size
+        var handoff = false
         init(_ p: URL, _ d: URL, _ o: Int64, _ pr: @escaping (Double) -> Void, _ c: CheckedContinuation<Void, Error>) { part = p; dest = d; offset = o; progress = pr; done = c }
     }
-    private var jobs: [Int: Job] = [:]
+    // What a background download needs to finish on its own, even after Shelf was closed: kept in the task.
+    // Paths are relative to Application Support, which can move when the app is updated.
+    private struct Info: Codable { let dest, part: String; let estimate: Int64 }
+    private final class Waiter {
+        let progress: (Double) -> Void; let done: CheckedContinuation<Void, Error>; var reported = -1.0
+        init(_ p: @escaping (Double) -> Void, _ d: CheckedContinuation<Void, Error>) { progress = p; done = d }
+    }
+    private var jobs: [Int: Job] = [:]               // foreground downloads, by task
+    private var waiters: [String: Waiter] = [:]       // background downloads Shelf is waiting on, by destination
+    private var failures: [Int: Error] = [:]         // background downloads whose file couldn't be put in place
+    private var resumeOnForeground: [CheckedContinuation<Void, Never>] = []
+    private var inBackground = false
+    private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+    var systemCompletion: (() -> Void)?              // from iOS, called once background events are handled
     private let lock = NSLock()
+
     private lazy var session: URLSession = {
         let c = URLSessionConfiguration.default
         c.timeoutIntervalForRequest = 30   // no data for 30 s counts as a failure, which resumes below
         return URLSession(configuration: c, delegate: self, delegateQueue: nil)
     }()
+    private lazy var background: URLSession = {
+        let c = URLSessionConfiguration.background(withIdentifier: "shelf.downloads")
+        c.sessionSendsLaunchEvents = true
+        c.isDiscretionary = false
+        c.httpMaximumConnectionsPerHost = 2
+        return URLSession(configuration: c, delegate: self, delegateQueue: nil)
+    }()
 
-    // Tries up to four times, continuing the partial file each time.
+    private override init() {
+        super.init()
+        inBackground = MainActor.assumeIsolated { UIApplication.shared.applicationState == .background }
+        let center = NotificationCenter.default
+        center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.enteredBackground() }
+        }
+        center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.enteringForeground()
+        }
+        _ = background   // reconnects to downloads that kept going while Shelf was closed
+    }
+
+    private static let base = URL.applicationSupportDirectory.path
+    private static func relative(_ u: URL) -> String { u.path.hasPrefix(base) ? "~" + u.path.dropFirst(base.count) : u.path }
+    private static func absolute(_ p: String) -> URL { URL(fileURLWithPath: p.hasPrefix("~") ? base + p.dropFirst() : p) }
+    private static func size(_ u: URL) -> Int64 { (try? FileManager.default.attributesOfItem(atPath: u.path)[.size] as? Int64) ?? 0 }
+    private func info(_ t: URLSessionTask) -> Info? { t.taskDescription.flatMap { try? JSONDecoder().decode(Info.self, from: Data($0.utf8)) } }
+    private var isBackground: Bool { lock.lock(); defer { lock.unlock() }; return inBackground }
+
+    // MARK: Moving between the app and the background
+
+    @MainActor private func enteredBackground() {
+        lock.lock(); inBackground = true; let running = !jobs.isEmpty; lock.unlock()
+        guard running else { return }
+        // A little time to hand the downloads over before iOS suspends Shelf.
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Continue downloads") { [weak self] in self?.endBackgroundTask() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in self?.endBackgroundTask() }
+        session.getAllTasks { tasks in
+            for t in tasks { if let job = self.job(t) { job.handoff = true; t.cancel() } }
+        }
+    }
+    private func endBackgroundTask() {
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                guard self.backgroundTask != .invalid else { return }
+                UIApplication.shared.endBackgroundTask(self.backgroundTask)
+                self.backgroundTask = .invalid
+            }
+        }
+    }
+    private func enteringForeground() {
+        lock.lock(); inBackground = false; let waiting = resumeOnForeground; resumeOnForeground = []; lock.unlock()
+        waiting.forEach { $0.resume() }
+    }
+    private func waitForForeground() async {
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            lock.lock()
+            if inBackground { resumeOnForeground.append(c); lock.unlock() } else { lock.unlock(); c.resume() }
+        }
+    }
+
+    // MARK: Downloading
+
+    // Tries up to four times, continuing the partial file each time. Moving to the background session, or
+    // waiting for Shelf to be opened again, doesn't use up a try.
     func download(_ make: @MainActor () -> URLRequest, to dest: URL, estimate: Int64 = 0, beforeRetry: @MainActor (Int) async -> Void, progress: @escaping (Double) -> Void) async throws {
         let part = dest.appendingPathExtension("part")
         var last: Error = URLError(.unknown)
-        for attempt in 0..<4 {
+        var attempt = 0
+        var refresh = false   // set the request up again, as after a retry (a smaller copy needs a fresh start)
+        while attempt < 4 {
             if attempt > 0 { try await Task.sleep(for: .seconds(Double(attempt) * 2)); await beforeRetry(attempt) }
-            do { try await once(await make(), dest, part, estimate, progress); return }
-            catch {
+            else if refresh { await beforeRetry(1) }
+            refresh = false
+            do {
+                if isBackground { try await later(await make(), dest, part, estimate, progress) }
+                else { try await once(await make(), dest, part, estimate, progress) }
+                return
+            } catch is Handoff {
+                refresh = true
+            } catch is Unreachable {
+                await waitForForeground()
+                try Task.checkCancellation()
+                refresh = true
+            } catch {
                 if (error as? URLError)?.code == .cancelled || Task.isCancelled { throw error }
                 if let e = error as? PlexError, [401, 403, 404].contains(e.status) { throw error }
                 last = error
+                attempt += 1
             }
         }
         throw last
     }
     private func once(_ request: URLRequest, _ dest: URL, _ part: URL, _ estimate: Int64, _ progress: @escaping (Double) -> Void) async throws {
         var request = request
-        let have = (try? FileManager.default.attributesOfItem(atPath: part.path)[.size] as? Int64) ?? 0
+        let have = Self.size(part)
         if have > 0 { request.setValue("bytes=\(have)-", forHTTPHeaderField: "Range") }
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
@@ -185,10 +303,45 @@ final class Fetcher: NSObject, URLSessionDataDelegate, @unchecked Sendable {
                 task.resume()
             }
         } onCancel: {
-            session.getAllTasks { $0.filter { $0.taskDescription == part.path }.forEach { $0.cancel() } }
+            cancelTasks(for: dest)
         }
     }
+    // The same download through the background session. If iOS is already running one for this file
+    // (Shelf was closed and reopened), it waits for that one instead of starting again.
+    private func later(_ request: URLRequest, _ dest: URL, _ part: URL, _ estimate: Int64, _ progress: @escaping (Double) -> Void) async throws {
+        var request = request
+        let have = Self.size(part)
+        if have > 0 { request.setValue("bytes=\(have)-", forHTTPHeaderField: "Range") }
+        let key = Self.relative(dest)
+        let running = await background.allTasks.contains { info($0)?.dest == key && $0.state == .running }
+        let description = String(decoding: (try? JSONEncoder().encode(Info(dest: key, part: Self.relative(part), estimate: estimate))) ?? Data(), as: UTF8.self)
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                lock.lock(); waiters[key] = Waiter(progress, cont); lock.unlock()
+                if running {
+                    // It may have finished just now, before Shelf started waiting.
+                    if FileManager.default.fileExists(atPath: dest.path) {
+                        lock.lock(); let w = waiters.removeValue(forKey: key); lock.unlock()
+                        w?.done.resume()
+                    }
+                } else {
+                    let task = background.downloadTask(with: request)
+                    task.taskDescription = description
+                    task.resume()
+                }
+            }
+        } onCancel: {
+            cancelTasks(for: dest)
+        }
+    }
+    private func cancelTasks(for dest: URL) {
+        let part = dest.appendingPathExtension("part").path, key = Self.relative(dest)
+        session.getAllTasks { $0.filter { $0.taskDescription == part }.forEach { $0.cancel() } }
+        background.getAllTasks { $0.filter { self.info($0)?.dest == key }.forEach { $0.cancel() } }
+    }
     private func job(_ t: URLSessionTask) -> Job? { lock.lock(); defer { lock.unlock() }; return jobs[t.taskIdentifier] }
+
+    // MARK: Foreground session
 
     func urlSession(_ s: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         guard let job = job(dataTask), let http = response as? HTTPURLResponse else { return completionHandler(.cancel) }
@@ -226,9 +379,11 @@ final class Fetcher: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         }
     }
     func urlSession(_ s: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if s === background { return finishedLater(task, error) }
         lock.lock(); let job = jobs.removeValue(forKey: task.taskIdentifier); lock.unlock()
         guard let job else { return }
         try? job.handle?.close()
+        if job.handoff { return job.done.resume(throwing: Handoff()) }
         if job.failure == nil && !job.complete {
             if let error { return job.done.resume(throwing: error) }
             if job.total > 0 && job.offset != job.total { return job.done.resume(throwing: URLError(.networkConnectionLost)) }
@@ -239,6 +394,92 @@ final class Fetcher: NSObject, URLSessionDataDelegate, @unchecked Sendable {
             try FileManager.default.moveItem(at: job.part, to: job.dest)
             job.done.resume()
         } catch { job.done.resume(throwing: error) }
+    }
+
+    // MARK: Background session
+
+    func urlSession(_ s: URLSession, downloadTask: URLSessionDownloadTask, didWriteData _: Int64, totalBytesWritten written: Int64, totalBytesExpectedToWrite expected: Int64) {
+        guard let info = info(downloadTask) else { return }
+        lock.lock(); let w = waiters[info.dest]; lock.unlock()
+        guard let w else { return }
+        let range = downloadTask.originalRequest?.value(forHTTPHeaderField: "Range") ?? ""   // "bytes=100-"
+        let start = Int64(range.dropFirst(6).split(separator: "-").first ?? "") ?? 0
+        let total = expected > 0 ? start + expected : info.estimate
+        guard total > 0 else { return }
+        let f = min(Double(start + written) / Double(total), expected > 0 ? 1 : 0.99)
+        if f - w.reported >= 0.005 || f >= 1 { w.reported = f; w.progress(f) }
+    }
+    // Puts the file in place right away, since iOS deletes it once this returns.
+    func urlSession(_ s: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        guard let info = info(downloadTask) else { return }
+        let dest = Self.absolute(info.dest), part = Self.absolute(info.part)
+        let fm = FileManager.default
+        let http = downloadTask.response as? HTTPURLResponse
+        let range = http?.value(forHTTPHeaderField: "Content-Range") ?? ""
+        let total = Int64(range.split(separator: "/").last ?? "") ?? 0
+        do {
+            switch http?.statusCode ?? 0 {
+            case 200:   // the whole file
+                try? fm.removeItem(at: part); try? fm.removeItem(at: dest)
+                try fm.moveItem(at: location, to: dest)
+            case 206:   // the rest of a partial file
+                let start = Int64(range.dropFirst(6).split(separator: "-").first ?? "") ?? 0
+                guard start <= Self.size(part) else { throw URLError(.networkConnectionLost) }
+                if !fm.fileExists(atPath: part.path) { fm.createFile(atPath: part.path, contents: nil) }
+                let out = try FileHandle(forWritingTo: part)
+                let input = try FileHandle(forReadingFrom: location)
+                do {
+                    try out.truncate(atOffset: UInt64(start))
+                    try out.seekToEnd()
+                    while let chunk = try input.read(upToCount: 1 << 20), !chunk.isEmpty { try out.write(contentsOf: chunk) }
+                } catch { try? out.close(); try? input.close(); throw error }
+                try? out.close(); try? input.close()
+                if total > 0 && Self.size(part) != total { throw URLError(.networkConnectionLost) }
+                try? fm.removeItem(at: dest)
+                try fm.moveItem(at: part, to: dest)
+            case 416:   // asked for bytes past the end: the file may already be whole
+                guard total > 0, Self.size(part) == total else { try? fm.removeItem(at: part); throw URLError(.resourceUnavailable) }
+                try? fm.removeItem(at: dest)
+                try fm.moveItem(at: part, to: dest)
+            case let status:
+                throw PlexError(status: status)
+            }
+        } catch {
+            lock.lock(); failures[downloadTask.taskIdentifier] = error; lock.unlock()
+        }
+    }
+    private func finishedLater(_ task: URLSessionTask, _ error: Error?) {
+        guard let info = info(task) else { return }
+        lock.lock()
+        let failure = failures.removeValue(forKey: task.taskIdentifier)
+        let w = waiters.removeValue(forKey: info.dest)
+        lock.unlock()
+        guard let w else { return }   // Shelf was closed: the file is in place, and the book finishes when Shelf opens
+        if let error {
+            let unreachable: [URLError.Code] = [.cannotConnectToHost, .cannotFindHost, .timedOut, .networkConnectionLost,
+                                                .notConnectedToInternet, .secureConnectionFailed, .dnsLookupFailed]
+            if let code = (error as? URLError)?.code, unreachable.contains(code) { w.done.resume(throwing: Unreachable()) }
+            else { w.done.resume(throwing: error) }
+        } else if let failure {
+            w.done.resume(throwing: failure)
+        } else {
+            w.done.resume()
+        }
+    }
+    func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        // Leave a moment for Shelf to start the next file before iOS suspends it again.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            let done = self?.systemCompletion
+            self?.systemCompletion = nil
+            done?()
+        }
+    }
+}
+
+// Lets iOS wake Shelf when background downloads finish.
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String, completionHandler: @escaping () -> Void) {
+        Fetcher.shared.systemCompletion = completionHandler
     }
 }
 
