@@ -94,6 +94,41 @@ struct PlexError: LocalizedError {
         return url(base, "/photo/:/transcode", ["url": thumb, "width": side, "height": side, "minSize": "1"], token: token)
     }
     private func data(_ u: URL, method: String = "GET", timeout: Double = 30) async throws -> Data {
+        let old = base
+        do { return try await send(u, method: method, timeout: timeout) }
+        catch let e as URLError where method == "GET" && Self.unreachable.contains(e.code) {
+            // Only for requests to the current server (not plex.tv or an address being tried).
+            guard let old, u.host() == old.host(), u.port == old.port else { throw e }
+            if base == old { try await refreshConnection() }   // unless another request already did
+            guard let new = base, new != old, var c = URLComponents(url: u, resolvingAgainstBaseURL: false),
+                  let n = URLComponents(url: new, resolvingAgainstBaseURL: false) else { throw e }
+            c.scheme = n.scheme; c.host = n.host; c.port = n.port
+            c.percentEncodedQueryItems = c.percentEncodedQueryItems?.map { $0.name == "X-Plex-Token" ? URLQueryItem(name: $0.name, value: token) : $0 }
+            return try await send(c.url!, method: method, timeout: timeout)
+        }
+    }
+    private static let unreachable: Set<URLError.Code> = [.cannotConnectToHost, .cannotFindHost, .dnsLookupFailed, .timedOut,
+                                                          .networkConnectionLost, .notConnectedToInternet, .secureConnectionFailed]
+    @ObservationIgnored private var reconnecting: Task<Void, Error>?
+    // Many requests can fail at once; they all wait for the same lookup.
+    private func refreshConnection() async throws {
+        if let running = reconnecting { return try await running.value }
+        let task = Task { try await reconnect() }
+        reconnecting = task
+        defer { reconnecting = nil }
+        try await task.value
+    }
+    // Called after the network changes. Cover images don't go through data(), so check the address up front.
+    func checkConnection() async {
+        if await ensureConnection() { revision += 1 }   // reload with the new address
+    }
+    // A quick test of the current address, so nothing waits 30 seconds on a dead one. True if it changed.
+    @discardableResult func ensureConnection() async -> Bool {
+        guard !Mode.offline, let old = base else { return false }
+        if (try? await send(url(old, "/library/sections", token: token), timeout: 4)) == nil { try? await refreshConnection() }
+        return base != old
+    }
+    private func send(_ u: URL, method: String = "GET", timeout: Double = 30) async throws -> Data {
         if Mode.offline { throw OfflineError() }
         var r = URLRequest(url: u, timeoutInterval: timeout)
         r.httpMethod = method
@@ -156,12 +191,26 @@ struct PlexError: LocalizedError {
         tries += local.compactMap { l in l.address.map { "http://\($0):\(l.port ?? 32400)" } }
         tries += s.connections.filter { !$0.local && !$0.relay }.map(\.uri)
         tries += s.connections.filter(\.relay).map(\.uri)
-        for address in tries {
-            guard let u = URL(string: address),
-                  (try? await data(url(u, "/library/sections", token: t), timeout: 6)) != nil else { continue }
-            return (u, t)
+        // All at once. After the first answer, give a more preferred address one second to beat it.
+        let roots = tries.compactMap { URL(string: $0) }
+        let best = await withTaskGroup(of: Int?.self) { group -> Int? in
+            for (i, root) in roots.enumerated() {
+                let probe = url(root, "/library/sections", token: t)
+                group.addTask { (try? await self.send(probe, timeout: 6)) != nil ? i : nil }
+            }
+            var best: Int?
+            for await answer in group {
+                guard let i = answer else { continue }
+                if i < 0 { break }   // the extra second is up
+                if best == nil { group.addTask { try? await Task.sleep(for: .seconds(1)); return -1 } }
+                best = min(best ?? i, i)
+                if best == 0 { break }
+            }
+            group.cancelAll()
+            return best
         }
-        throw URLError(.cannotConnectToHost)
+        guard let best else { throw URLError(.cannotConnectToHost) }
+        return (roots[best], t)
     }
     // The server's address differs at home and away, so look it up again when a request fails.
     func reconnect() async throws {
@@ -286,12 +335,21 @@ struct PlexError: LocalizedError {
         return b.MediaContainer.Metadata?.first
     }
     // One file path per book, used to work out series folders.
-    func paths() async throws -> [String: [(file: String, title: String)]] {
+    // The list is saved on the phone, so titles and series come out the same when it can't be fetched.
+    func paths(fetch: Bool) async -> [String: [(file: String, title: String)]] {
         struct Track: Decodable { let title: String; var parentRatingKey: String?; var Media: [Item.Medium]? }
         struct Tracks: Decodable { var Metadata: [Track]? }
-        let b: Box<Tracks> = try await get(url(base!, "/library/sections/\(library!)/all", ["type": "10"], token: token))
+        let name = "paths-\(server ?? "")-\(library ?? "").json"
+        let cache = URL.cachesDirectory.appending(path: name)
+        var list: Box<Tracks>?
+        if fetch, let d = try? await data(url(base!, "/library/sections/\(library!)/all", ["type": "10"], token: token)),
+           let fresh = try? JSONDecoder().decode(Box<Tracks>.self, from: d) {
+            list = fresh
+            try? d.write(to: cache, options: .atomic)
+        }
+        if list == nil { list = (try? Data(contentsOf: cache)).flatMap { try? JSONDecoder().decode(Box<Tracks>.self, from: $0) } }
         var found: [String: [(file: String, title: String)]] = [:]
-        for t in b.MediaContainer.Metadata ?? [] {
+        for t in list?.MediaContainer.Metadata ?? [] {
             if let id = t.parentRatingKey, let file = t.Media?.first?.Part.first?.file { found[id, default: []].append((file, t.title)) }
         }
         return found

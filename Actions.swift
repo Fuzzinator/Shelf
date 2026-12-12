@@ -133,7 +133,7 @@ struct BookInfoView: View {
             .navigationTitle("Book info").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { dismiss() } }
         }
-        .task(id: plex.revision) {
+        .task(id: "\(plex.revision) \(plex.base?.absoluteString ?? "")") {
             info = try? await plex.details(book)
             tracks = (try? await plex.tracks(book)) ?? []
         }
@@ -181,7 +181,7 @@ struct SuggestedView: View {
         .navigationTitle("Suggested collections")
         .sheet(item: $pick) { CollectionSheet(ids: $0.ids, suggested: $0.name) }
         .sheet(item: $inspecting) { BookInfoView(book: $0) }
-        .task(id: plex.revision) {
+        .task(id: "\(plex.revision) \(plex.base?.absoluteString ?? "")") {
             var sets: [Set<String>] = []
             for c in (try? await plex.browse("/library/sections/\(plex.library ?? "")/collections")) ?? [] {
                 let items = (try? await plex.browse(c.key)) ?? []

@@ -156,7 +156,14 @@ struct LibraryView: View {
         .id(plex.sourceID)   // a different library starts every tab fresh
         .alert(player.notice ?? "", isPresented: Binding(get: { player.notice != nil }, set: { if !$0 { player.notice = nil } })) {}
         .task(id: plex.sourceID) { books = []; series = []; loading = true; await load() }
-        .onChange(of: phase) { if phase == .active { Task { await player.sync(plex, books: Array(plex.known.values), force: false) } } }
+        .onChange(of: phase) {
+            if phase == .active { Task { await plex.checkConnection(); await player.sync(plex, books: Array(plex.known.values), force: false) } }
+        }
+        .task(id: Net.shared.route) {
+            // Wait for the new network to settle; another change restarts the wait.
+            guard (try? await Task.sleep(for: .seconds(2))) != nil else { return }
+            await plex.checkConnection()
+        }
         .alert("Remove this download?", isPresented: Binding(get: { player.removal != nil }, set: { if !$0 { player.removal = nil } }), presenting: player.removal) { b in
             Button("Remove", role: .destructive) { downloads.remove(b.id) }
             Button("Cancel", role: .cancel) {}
@@ -209,12 +216,13 @@ struct LibraryView: View {
         }
         // Every track in the library, fetched once here and shared (it can be several megabytes).
         var paths: [String: [(file: String, title: String)]] = [:]
+        await plex.ensureConnection()
         do {
             let raw: [Item]
             do { raw = try await plex.books() }
             catch { try await plex.reconnect(); raw = try await plex.books() }
-            // Every track's file path can be several megabytes, so low data mode skips it.
-            paths = Mode.lowData ? [:] : ((try? await plex.paths()) ?? [:])
+            // Every track's file path can be several megabytes, so low data mode uses the saved copy.
+            paths = await plex.paths(fetch: !Mode.lowData)
             (books, series) = Series.build(plex.renamed(raw), paths: paths)
             plex.suggestions = series
             plex.known = Dictionary(books.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -325,13 +333,13 @@ struct BookView: View {
         }
         .modifier(BookSheets(book: current, sheet: $sheet))
         .sheet(item: $inspecting) { InfoView(track: $0) }
-        .task(id: plex.revision) {
+        .task(id: "\(plex.revision) \(plex.base?.absoluteString ?? "")") {
             if book.folder == nil {
                 Task { info = try? await plex.details(book) }
                 Task { if let fresh = try? await plex.tracks(book) { player.adopt(book, tracks: fresh) } }
             }
             if let local = downloads.saved[book.id] { tracks = local.tracks; return }
-            do { tracks = try await plex.tracks(book) }
+            do { tracks = try await plex.tracks(book); error = nil }
             catch { self.error = "Couldn’t load chapters. Go back and try again." }
         }
     }

@@ -30,6 +30,7 @@ struct OfflineError: LocalizedError {
     private(set) var online = true
     private(set) var expensive = false
     private(set) var constrained = false
+    private(set) var route = ""   // changes when the phone moves to another network
     @ObservationIgnored var changed: (() -> Void)?   // when the streaming quality should change
     @ObservationIgnored private let monitor = NWPathMonitor()
     private init() {
@@ -40,6 +41,8 @@ struct OfflineError: LocalizedError {
                 if self.online != (path.status == .satisfied) { self.online = path.status == .satisfied }
                 if self.expensive != path.isExpensive { self.expensive = path.isExpensive }
                 if self.constrained != path.isConstrained { self.constrained = path.isConstrained }
+                let route = "\(path.availableInterfaces.map(\.name)) \(path.gateways)"
+                if self.route != route { self.route = route }
                 if quality { self.changed?() }
             }
         }
@@ -240,7 +243,7 @@ struct StreamingSettings: View {
             Section {
                 Toggle("Low data mode", isOn: $lowData)
             } footer: {
-                Text("Streams at \(Mode.lowDataKbps) kbps on any network, loads smaller covers, downloads only on Wi‑Fi, and skips the large file list, so series suggestions go by book titles only.")
+                Text("Streams at \(Mode.lowDataKbps) kbps on any network, loads smaller covers, downloads only on Wi‑Fi, and uses the last saved file list for series suggestions.")
             }
             Section {
                 Toggle("Stream on mobile data", isOn: $cellStream)

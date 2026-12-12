@@ -77,7 +77,7 @@ struct BrowseView: View {
         .sheet(item: $pick) { CollectionSheet(ids: $0.ids, suggested: $0.name) }
         .sheet(item: $matching) { MatchSheet(book: $0) }
         .sheet(item: $inspecting) { InfoView(track: $0) }
-        .task(id: plex.revision) {
+        .task(id: "\(plex.revision) \(plex.base?.absoluteString ?? "")") {
             do { nodes = try await plex.browse(path); status = nodes.isEmpty ? "Nothing here yet." : nil }
             catch { status = error is OfflineError ? "Offline mode is on. Turn it off in Settings to browse." : "Couldn’t load this. Go back and try again." }
         }

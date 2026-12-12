@@ -245,7 +245,7 @@ struct Series: Identifiable {
                 let original = book.title
                 if c.fromTitle, let t = c.title { book.title = t }
                 // A clean Plex title ("The Raptor") is kept when the number came from a file or folder.
-                else if numbers(in: original).isEmpty, alnum(original) != alnum(name) { book.title = original }
+                else if numbers(in: original).isEmpty, seriesKey(original) != seriesKey(name) { book.title = original }
                 else if let t = c.title { book.title = t }
                 else { book.title = "\(name) Book \(format(c.number))" }
                 book.place = "\(name) · Book \(format(c.number))"
