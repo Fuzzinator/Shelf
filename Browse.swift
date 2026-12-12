@@ -19,6 +19,7 @@ struct BrowseView: View {
     let title, path: String
     @State private var nodes: [Node] = []
     @State private var status: String? = "Loading…"
+    @State private var retry = 0
     @State private var search = ""
     var showDownloads = false
     @State private var inspecting: Item?
@@ -77,15 +78,25 @@ struct BrowseView: View {
         .sheet(item: $pick) { CollectionSheet(ids: $0.ids, suggested: $0.name) }
         .sheet(item: $matching) { MatchSheet(book: $0) }
         .sheet(item: $inspecting) { InfoView(track: $0) }
-        .task(id: "\(plex.revision) \(plex.base?.absoluteString ?? "")") {
+        .task(id: "\(plex.revision)-\(retry)") {
             do { nodes = try await plex.browse(path); status = nodes.isEmpty ? "Nothing here yet." : nil }
-            catch { status = error is OfflineError ? "Offline mode is on. Turn it off in Settings to browse." : "Couldn’t load this. Go back and try again." }
+            catch { status = error is OfflineError ? "Offline mode is on. Turn it off in Settings to browse." : "Couldn’t load this." }
         }
     }
 
+    // "Loading…", "Nothing here yet.", or a failure with a way to try again.
+    @ViewBuilder private var statusRow: some View {
+        if let status {
+            HStack {
+                Text(status).foregroundStyle(.secondary)
+                if status.hasPrefix("Couldn’t") { Spacer(); Button("Try again") { retry += 1 }.buttonStyle(.borderless) }
+            }
+        }
+    }
     private var grid: some View {
         ScrollView {
-            if shownNodes.isEmpty { Text("No matches.").foregroundStyle(.secondary).padding(.top, 80) }
+            if status != nil { statusRow.padding(.horizontal).padding(.top, 8) }
+            else if shownNodes.isEmpty { Text("No matches.").foregroundStyle(.secondary).padding(.top, 80) }
             TileGrid(items: shownNodes, jump: jump) { n in tile(n) }.padding().padding(.trailing, showDownloads ? 14 : 0)
         }
     }
@@ -122,7 +133,7 @@ struct BrowseView: View {
     private var list: some View {
         ScrollViewReader { proxy in
             List {
-                if let status { Text(status).foregroundStyle(.secondary) }
+                if status != nil { statusRow }
                 ForEach(shownNodes) { n in
                     if n.type == "album", let book = n.ratingKey.flatMap({ plex.known[$0] }) ?? n.item {
                         NavigationLink { BookView(book: book) } label: { row(book, book.title, n.parentTitle) }

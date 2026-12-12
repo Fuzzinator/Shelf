@@ -90,7 +90,7 @@ struct FixAllView: View {
         .navigationTitle("Fix matches")
         .sheet(item: $manual, onDismiss: { if plex.revision != before && !queue.isEmpty { queue.removeFirst() } }) { MatchSheet(book: $0) }
         .sheet(item: $details) { BookInfoView(book: $0) }
-        .task(id: everything) {
+        .task(id: "\(everything)-\(plex.known.count)") {   // again once the library has loaded
             queue = plex.known.values.filter { everything || ($0.summary ?? "").isEmpty || $0.thumb == nil }
                 .sorted { $0.title < $1.title }
         }
@@ -98,7 +98,10 @@ struct FixAllView: View {
             suggestion = nil
             guard let book = queue.first else { return }
             status = "Searching…"
-            let name = searchName((try? await plex.tracks(book)) ?? [])
+            // Wait for the file names: without them the search goes by the title alone, which can be wrong.
+            var found: [Item]?
+            for _ in 0..<3 where found == nil { found = try? await plex.tracks(book) }
+            let name = searchName(found ?? [])
             var results: [AudibleBook] = []
             for source in ["Audible", "Apple Books", "Open Library"] where results.isEmpty {
                 results = (try? await AudibleBook.find(source, title: name.isEmpty ? book.title : name, author: "")) ?? []

@@ -93,43 +93,8 @@ struct PlexError: LocalizedError {
         let side = Mode.lowData ? "300" : "600"
         return url(base, "/photo/:/transcode", ["url": thumb, "width": side, "height": side, "minSize": "1"], token: token)
     }
-    private func data(_ u: URL, method: String = "GET", timeout: Double = 30) async throws -> Data {
-        let old = base
-        do { return try await send(u, method: method, timeout: timeout) }
-        catch let e as URLError where method == "GET" && Self.unreachable.contains(e.code) {
-            // Only for requests to the current server (not plex.tv or an address being tried).
-            guard let old, u.host() == old.host(), u.port == old.port else { throw e }
-            if base == old { try await refreshConnection() }   // unless another request already did
-            guard let new = base, new != old, var c = URLComponents(url: u, resolvingAgainstBaseURL: false),
-                  let n = URLComponents(url: new, resolvingAgainstBaseURL: false) else { throw e }
-            c.scheme = n.scheme; c.host = n.host; c.port = n.port
-            c.percentEncodedQueryItems = c.percentEncodedQueryItems?.map { $0.name == "X-Plex-Token" ? URLQueryItem(name: $0.name, value: token) : $0 }
-            return try await send(c.url!, method: method, timeout: timeout)
-        }
-    }
-    private static let unreachable: Set<URLError.Code> = [.cannotConnectToHost, .cannotFindHost, .dnsLookupFailed, .timedOut,
-                                                          .networkConnectionLost, .notConnectedToInternet, .secureConnectionFailed]
-    @ObservationIgnored private var reconnecting: Task<Void, Error>?
-    // Many requests can fail at once; they all wait for the same lookup.
-    private func refreshConnection() async throws {
-        if let running = reconnecting { return try await running.value }
-        let task = Task { try await reconnect() }
-        reconnecting = task
-        defer { reconnecting = nil }
-        try await task.value
-    }
-    // Called after the network changes. Cover images don't go through data(), so check the address up front.
-    func checkConnection() async {
-        if await ensureConnection() { revision += 1 }   // reload with the new address
-    }
-    // A quick test of the current address, so nothing waits 30 seconds on a dead one. True if it changed.
-    @discardableResult func ensureConnection() async -> Bool {
-        guard !Mode.offline, let old = base else { return false }
-        if (try? await send(url(old, "/library/sections", token: token), timeout: 4)) == nil { try? await refreshConnection() }
-        return base != old
-    }
-    private func send(_ u: URL, method: String = "GET", timeout: Double = 30) async throws -> Data {
-        if Mode.offline { throw OfflineError() }
+    // One request, as is.
+    private nonisolated func raw(_ u: URL, method: String = "GET", timeout: Double = 30) async throws -> Data {
         var r = URLRequest(url: u, timeoutInterval: timeout)
         r.httpMethod = method
         r.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -140,8 +105,54 @@ struct PlexError: LocalizedError {
         guard 200..<300 ~= h.statusCode else { throw PlexError(status: h.statusCode) }
         return d
     }
-    private func get<T: Decodable>(_ u: URL) async throws -> T {
-        try JSONDecoder().decode(T.self, from: try await data(u))
+
+    // Requests to the server fix their own address. The one saved from last time is often wrong from where
+    // you are now (your home address doesn't work away from home), so it's checked before the first request
+    // and whenever the network changes, and a request that can't connect finds a working address and tries
+    // again. Everything that asks at once waits for the same search.
+    private var lastGood = Date.distantPast
+    private var finding: Task<Void, Never>?
+    private static let unreachable: Set<URLError.Code> = [.timedOut, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed,
+                                                          .networkConnectionLost, .secureConnectionFailed, .serverCertificateUntrusted]
+    // Call when the network changes: the address has to be checked again.
+    func stale() { lastGood = .distantPast }
+    func validate(force: Bool = false) async {
+        if let finding { return await finding.value }
+        let task = Task { @MainActor in
+            if !force, let base = self.base, (try? await self.raw(self.url(base, "/identity"), timeout: 4)) != nil { self.lastGood = Date(); return }
+            if (try? await self.reconnect()) != nil { self.lastGood = Date() }
+        }
+        finding = task
+        await task.value
+        finding = nil
+    }
+    // Points a request built with an older address at the current one.
+    private func moved(_ u: URL) -> URL {
+        guard let base, var c = URLComponents(url: u, resolvingAgainstBaseURL: false) else { return u }
+        c.scheme = base.scheme; c.host = base.host; c.port = base.port
+        if let old = c.queryItems?.first(where: { $0.name == "X-Plex-Token" })?.value, old != token, !token.isEmpty {
+            c.percentEncodedQuery = c.percentEncodedQuery?.replacingOccurrences(of: "X-Plex-Token=\(old)", with: "X-Plex-Token=\(token)")
+        }
+        return c.url ?? u
+    }
+    private func data(_ u: URL, method: String = "GET", timeout: Double = 30) async throws -> Data {
+        if Mode.offline { throw OfflineError() }
+        guard u.host != tv.host else { return try await raw(u, method: method, timeout: timeout) }
+        if Date().timeIntervalSince(lastGood) > 90 { await validate() }
+        do {
+            let d = try await raw(moved(u), method: method, timeout: timeout)
+            lastGood = Date()
+            return d
+        } catch let e as URLError where Self.unreachable.contains(e.code) {
+            await validate(force: true)
+            guard Date().timeIntervalSince(lastGood) < 5 else { throw e }   // nothing answered
+            let d = try await raw(moved(u), method: method, timeout: timeout)
+            lastGood = Date()
+            return d
+        }
+    }
+    private func get<T: Decodable>(_ u: URL, timeout: Double = 30) async throws -> T {
+        try JSONDecoder().decode(T.self, from: try await data(u, timeout: timeout))
     }
     private let tv = URL(string: "https://plex.tv")!
 
@@ -186,31 +197,36 @@ struct PlexError: LocalizedError {
         // Typed address (only for the first server, which it was entered for), then local HTTPS,
         // local HTTP (for routers that block plex.direct), remote, relay.
         let first = UserDefaults.standard.string(forKey: "firstServer")
-        var tries = (first == nil || first == s.id ? [UserDefaults.standard.string(forKey: "manual")] : []).compactMap { $0 }
-        tries += local.map(\.uri)
-        tries += local.compactMap { l in l.address.map { "http://\($0):\(l.port ?? 32400)" } }
-        tries += s.connections.filter { !$0.local && !$0.relay }.map(\.uri)
-        tries += s.connections.filter(\.relay).map(\.uri)
-        // All at once. After the first answer, give a more preferred address one second to beat it.
-        let roots = tries.compactMap { URL(string: $0) }
-        let best = await withTaskGroup(of: Int?.self) { group -> Int? in
-            for (i, root) in roots.enumerated() {
-                let probe = url(root, "/library/sections", token: t)
-                group.addTask { (try? await self.send(probe, timeout: 6)) != nil ? i : nil }
-            }
-            var best: Int?
-            for await answer in group {
-                guard let i = answer else { continue }
-                if i < 0 { break }   // the extra second is up
-                if best == nil { group.addTask { try? await Task.sleep(for: .seconds(1)); return -1 } }
-                best = min(best ?? i, i)
-                if best == 0 { break }
-            }
-            group.cancelAll()
-            return best
+        var near = (first == nil || first == s.id ? [UserDefaults.standard.string(forKey: "manual")] : []).compactMap { $0 }
+        near += local.map(\.uri)
+        near += local.compactMap { l in l.address.map { "http://\($0):\(l.port ?? 32400)" } }
+        let remote = s.connections.filter { !$0.local && !$0.relay }.map(\.uri)
+        let relay = s.connections.filter(\.relay).map(\.uri)
+        // Each kind is tried all at once, nearest first, so being away from home doesn't mean waiting out
+        // every home address one after another.
+        for (addresses, wait) in [(near, 3.0), (remote, 6.0), (relay, 10.0)] {
+            if let u = await firstAnswer(addresses, token: t, timeout: wait) { return (u, t) }
         }
-        guard let best else { throw URLError(.cannotConnectToHost) }
-        return (roots[best], t)
+        throw URLError(.cannotConnectToHost)
+    }
+    // Asks every address at once. The winner is the first in the list that answers, so a nearer address
+    // is chosen over a quicker far one, without waiting for the slow ones once the best is settled.
+    private func firstAnswer(_ addresses: [String], token t: String, timeout: Double) async -> URL? {
+        let urls = addresses.compactMap { URL(string: $0) }
+        let requests = urls.map { url($0, "/library/sections", token: t) }
+        guard !urls.isEmpty else { return nil }
+        let winner: Int? = await withTaskGroup(of: (Int, Bool).self) { group in
+            for (i, r) in requests.enumerated() {
+                group.addTask { (i, (try? await self.raw(r, timeout: timeout)) != nil) }
+            }
+            var result = [Bool?](repeating: nil, count: requests.count)
+            for await (i, ok) in group {
+                result[i] = ok
+                if let best = result.firstIndex(where: { $0 != false }), result[best] == true { group.cancelAll(); return best }
+            }
+            return nil
+        }
+        return winner.map { urls[$0] }
     }
     // The server's address differs at home and away, so look it up again when a request fails.
     func reconnect() async throws {
@@ -240,6 +256,7 @@ struct PlexError: LocalizedError {
         d.set(s.base, forKey: "base"); d.set(s.token, forKey: "token"); d.set(s.library, forKey: "library")
         d.set(s.server, forKey: "server"); d.set(s.serverName, forKey: "serverName"); d.set(s.owned, forKey: "owner")
         Scope.server = Scope.name(for: s.server)
+        lastGood = .distantPast
         known = [:]; searchText = [:]; collected = []; collectionBooks = []; suggestions = []
     }
     func books() async throws -> [Item] {
@@ -335,24 +352,24 @@ struct PlexError: LocalizedError {
         return b.MediaContainer.Metadata?.first
     }
     // One file path per book, used to work out series folders.
-    // The list is saved on the phone, so titles and series come out the same when it can't be fetched.
-    func paths(fetch: Bool) async -> [String: [(file: String, title: String)]] {
+    func paths() async throws -> [String: [(file: String, title: String)]] {
         struct Track: Decodable { let title: String; var parentRatingKey: String?; var Media: [Item.Medium]? }
         struct Tracks: Decodable { var Metadata: [Track]? }
-        let name = "paths-\(server ?? "")-\(library ?? "").json"
-        let cache = URL.cachesDirectory.appending(path: name)
-        var list: Box<Tracks>?
-        if fetch, let d = try? await data(url(base!, "/library/sections/\(library!)/all", ["type": "10"], token: token)),
-           let fresh = try? JSONDecoder().decode(Box<Tracks>.self, from: d) {
-            list = fresh
-            try? d.write(to: cache, options: .atomic)
-        }
-        if list == nil { list = (try? Data(contentsOf: cache)).flatMap { try? JSONDecoder().decode(Box<Tracks>.self, from: $0) } }
+        // A long list over a slow connection (away from home) needs more than the usual 30 seconds.
+        let b: Box<Tracks> = try await get(url(base!, "/library/sections/\(library!)/all", ["type": "10"], token: token), timeout: 240)
         var found: [String: [(file: String, title: String)]] = [:]
-        for t in list?.MediaContainer.Metadata ?? [] {
+        for t in b.MediaContainer.Metadata ?? [] {
             if let id = t.parentRatingKey, let file = t.Media?.first?.Part.first?.file { found[id, default: []].append((file, t.title)) }
         }
+        let stored = found.mapValues { $0.map { [$0.file, $0.title] } }
+        try? JSONEncoder().encode(stored).write(to: pathsFile, options: .atomic)
         return found
+    }
+    // The file list from the last time it was fetched, so series can be found right away, even away from home.
+    private var pathsFile: URL { URL.cachesDirectory.appending(path: "paths-" + sourceID.filter { $0.isLetter || $0.isNumber } + ".json") }
+    func cachedPaths() -> [String: [(file: String, title: String)]] {
+        guard let d = try? Data(contentsOf: pathsFile), let stored = try? JSONDecoder().decode([String: [[String]]].self, from: d) else { return [:] }
+        return stored.mapValues { $0.compactMap { $0.count == 2 ? (file: $0[0], title: $0[1]) : nil } }
     }
     func browse(_ path: String) async throws -> [Node] {
         struct Nodes: Decodable { var Metadata: [Node]? }

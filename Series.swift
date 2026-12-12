@@ -166,7 +166,9 @@ struct Series: Identifiable {
                 for found in numbers(in: s.name) {
                     for (index, reading) in readings(found).enumerated() {
                         let series = stripAuthor(reading.series, author)
-                        let title = reading.title.map { stripAuthor($0, author) }.flatMap { $0.isEmpty ? nil : $0 }
+                        // A "title" that is really the series or the author's name isn't a title.
+                        let title = reading.title.map { stripAuthor($0, author) }
+                            .flatMap { $0.isEmpty || seriesKey($0) == seriesKey(series) || isAuthor($0, author) ? nil : $0 }
                         let key = seriesKey(series)
                         let usable = key.filter(\.isLetter).count >= 2 && !generic.contains(key) && !isAuthor(series, author)
                         var keys: [(key: String, named: Bool)] = []
@@ -182,8 +184,16 @@ struct Series: Identifiable {
                         for (k, named) in keys {
                             let c = Candidate(number: found.number, labeled: found.labeled, weight: weight, fromTitle: s.title,
                                               series: series, title: title, named: named)
-                            let better = groups[k]?[book.id].map { weight > $0.weight || (weight == $0.weight && found.labeled && !$0.labeled) } ?? true
-                            if better { groups[k, default: [:]][book.id] = c }
+                            let old = groups[k]?[book.id]
+                            let better = old.map { weight > $0.weight || (weight == $0.weight && found.labeled && !$0.labeled) } ?? true
+                            if better {
+                                var kept = c
+                                // The best reading may not carry a title, but another name for the same book may.
+                                if kept.title == nil { kept.title = old?.title }
+                                groups[k, default: [:]][book.id] = kept
+                            } else if old?.title == nil, let t = c.title {
+                                groups[k]?[book.id]?.title = t
+                            }
                             if named, namedKeys[book.id]?[k] == nil { namedKeys[book.id, default: [:]][k] = series }
                         }
                     }
@@ -245,7 +255,7 @@ struct Series: Identifiable {
                 let original = book.title
                 if c.fromTitle, let t = c.title { book.title = t }
                 // A clean Plex title ("The Raptor") is kept when the number came from a file or folder.
-                else if numbers(in: original).isEmpty, seriesKey(original) != seriesKey(name) { book.title = original }
+                else if numbers(in: original).isEmpty, alnum(original) != alnum(name) { book.title = original }
                 else if let t = c.title { book.title = t }
                 else { book.title = "\(name) Book \(format(c.number))" }
                 book.place = "\(name) · Book \(format(c.number))"

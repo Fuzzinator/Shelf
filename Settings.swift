@@ -30,7 +30,8 @@ struct OfflineError: LocalizedError {
     private(set) var online = true
     private(set) var expensive = false
     private(set) var constrained = false
-    private(set) var route = ""   // changes when the phone moves to another network
+    private(set) var generation = 0     // goes up whenever the connection changes (Wi‑Fi, mobile data, on or off)
+    private var link = ""
     @ObservationIgnored var changed: (() -> Void)?   // when the streaming quality should change
     @ObservationIgnored private let monitor = NWPathMonitor()
     private init() {
@@ -38,11 +39,11 @@ struct OfflineError: LocalizedError {
             DispatchQueue.main.async {
                 guard let self else { return }
                 let quality = self.expensive != path.isExpensive || self.constrained != path.isConstrained
+                let kind = path.usesInterfaceType(.wifi) ? "wifi" : path.usesInterfaceType(.cellular) ? "cellular" : path.usesInterfaceType(.wiredEthernet) ? "wired" : "other"
+                if self.link != kind || self.online != (path.status == .satisfied) { self.link = kind; self.generation += 1 }
                 if self.online != (path.status == .satisfied) { self.online = path.status == .satisfied }
                 if self.expensive != path.isExpensive { self.expensive = path.isExpensive }
                 if self.constrained != path.isConstrained { self.constrained = path.isConstrained }
-                let route = "\(path.availableInterfaces.map(\.name)) \(path.gateways)"
-                if self.route != route { self.route = route }
                 if quality { self.changed?() }
             }
         }
@@ -243,7 +244,7 @@ struct StreamingSettings: View {
             Section {
                 Toggle("Low data mode", isOn: $lowData)
             } footer: {
-                Text("Streams at \(Mode.lowDataKbps) kbps on any network, loads smaller covers, downloads only on Wi‑Fi, and uses the last saved file list for series suggestions.")
+                Text("Streams at \(Mode.lowDataKbps) kbps on any network, loads smaller covers, downloads only on Wi‑Fi, and skips the large file list, so series suggestions go by book titles only.")
             }
             Section {
                 Toggle("Stream on mobile data", isOn: $cellStream)

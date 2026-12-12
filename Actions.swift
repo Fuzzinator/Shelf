@@ -113,10 +113,19 @@ struct BookInfoView: View {
     let book: Item
     @State private var info: Item?
     @State private var tracks: [Item] = []
+    @State private var failed = false
+    @State private var retry = 0
     var body: some View {
         let b = plex.known[book.id] ?? book
         NavigationStack {
             List {
+                if failed {
+                    HStack {
+                        Text("Couldn’t load all the details.").foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Try again") { retry += 1 }.buttonStyle(.borderless)
+                    }
+                }
                 row("Title", b.title)
                 row("Author", b.author)
                 row("Series", b.place ?? info?.series)
@@ -133,9 +142,12 @@ struct BookInfoView: View {
             .navigationTitle("Book info").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { dismiss() } }
         }
-        .task(id: "\(plex.revision) \(plex.base?.absoluteString ?? "")") {
-            info = try? await plex.details(book)
-            tracks = (try? await plex.tracks(book)) ?? []
+        .task(id: "\(plex.revision)-\(retry)") {
+            failed = false
+            do {
+                info = try await plex.details(book)
+                tracks = try await plex.tracks(book)
+            } catch { failed = true }
         }
     }
     @ViewBuilder private func row(_ name: String, _ value: String?) -> some View {
@@ -154,12 +166,20 @@ struct SuggestedView: View {
     @State private var pick: Pick?
     @State private var inspecting: Item?
     @State private var made: [Set<String>]?
+    @State private var failed = false
+    @State private var retry = 0
 
     var body: some View {
         // Hide a suggestion once any collection holds all of its books.
         let open = plex.suggestions.filter { s in !(made ?? []).contains { Set(s.books.map(\.id)).isSubset(of: $0) } }
         List {
-            if made == nil { ProgressView() }
+            if failed {
+                HStack {
+                    Text("Couldn’t load your collections.").foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Try again") { retry += 1 }.buttonStyle(.borderless)
+                }
+            } else if made == nil { ProgressView() }
             else if open.isEmpty { Text("No suggestions left.").foregroundStyle(.secondary) }
             ForEach(made == nil ? [] : open) { s in
                 Section("\(s.name) · \(s.author)") {
@@ -181,13 +201,17 @@ struct SuggestedView: View {
         .navigationTitle("Suggested collections")
         .sheet(item: $pick) { CollectionSheet(ids: $0.ids, suggested: $0.name) }
         .sheet(item: $inspecting) { BookInfoView(book: $0) }
-        .task(id: "\(plex.revision) \(plex.base?.absoluteString ?? "")") {
-            var sets: [Set<String>] = []
-            for c in (try? await plex.browse("/library/sections/\(plex.library ?? "")/collections")) ?? [] {
-                let items = (try? await plex.browse(c.key)) ?? []
-                sets.append(Set(items.compactMap(\.ratingKey)))
-            }
-            made = sets
+        .task(id: "\(plex.revision)-\(retry)") {
+            // A collection that can't be read is a failure, not an empty collection: treating it as empty
+            // would offer series you've already made.
+            failed = false
+            do {
+                var sets: [Set<String>] = []
+                for c in try await plex.browse("/library/sections/\(plex.library ?? "")/collections") {
+                    sets.append(Set(try await plex.browse(c.key).compactMap(\.ratingKey)))
+                }
+                made = sets
+            } catch { failed = true }
         }
     }
 }
