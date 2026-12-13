@@ -4,6 +4,7 @@ struct Item: Codable, Identifiable, Hashable {
     let ratingKey: String
     var title: String
     var parentTitle, thumb, summary: String?
+    var parentRatingKey: String?   // the author's entry in Plex
     var duration, addedAt, year: Int?
     var Media: [Medium]?
     var studio: String?
@@ -94,9 +95,10 @@ struct PlexError: LocalizedError {
         return url(base, "/photo/:/transcode", ["url": thumb, "width": side, "height": side, "minSize": "1"], token: token)
     }
     // One request, as is.
-    private nonisolated func raw(_ u: URL, method: String = "GET", timeout: Double = 30) async throws -> Data {
+    private nonisolated func raw(_ u: URL, method: String = "GET", timeout: Double = 30, jpeg: Data? = nil) async throws -> Data {
         var r = URLRequest(url: u, timeoutInterval: timeout)
         r.httpMethod = method
+        if let jpeg { r.httpBody = jpeg; r.setValue("image/jpeg", forHTTPHeaderField: "Content-Type") }
         r.setValue("application/json", forHTTPHeaderField: "Accept")
         r.setValue(clientID, forHTTPHeaderField: "X-Plex-Client-Identifier")
         r.setValue("Shelf", forHTTPHeaderField: "X-Plex-Product")
@@ -135,18 +137,18 @@ struct PlexError: LocalizedError {
         }
         return c.url ?? u
     }
-    private func data(_ u: URL, method: String = "GET", timeout: Double = 30) async throws -> Data {
+    private func data(_ u: URL, method: String = "GET", timeout: Double = 30, jpeg: Data? = nil) async throws -> Data {
         if Mode.offline { throw OfflineError() }
-        guard u.host != tv.host else { return try await raw(u, method: method, timeout: timeout) }
+        guard u.host != tv.host else { return try await raw(u, method: method, timeout: timeout, jpeg: jpeg) }
         if Date().timeIntervalSince(lastGood) > 90 { await validate() }
         do {
-            let d = try await raw(moved(u), method: method, timeout: timeout)
+            let d = try await raw(moved(u), method: method, timeout: timeout, jpeg: jpeg)
             lastGood = Date()
             return d
         } catch let e as URLError where Self.unreachable.contains(e.code) {
             await validate(force: true)
             guard Date().timeIntervalSince(lastGood) < 5 else { throw e }   // nothing answered
-            let d = try await raw(moved(u), method: method, timeout: timeout)
+            let d = try await raw(moved(u), method: method, timeout: timeout, jpeg: jpeg)
             lastGood = Date()
             return d
         }
@@ -257,7 +259,7 @@ struct PlexError: LocalizedError {
         d.set(s.server, forKey: "server"); d.set(s.serverName, forKey: "serverName"); d.set(s.owned, forKey: "owner")
         Scope.server = Scope.name(for: s.server)
         lastGood = .distantPast
-        known = [:]; searchText = [:]; collected = []; collectionBooks = []; suggestions = []
+        known = [:]; searchText = [:]; collected = []; collectionBooks = []; suggestions = []; authorNames = [:]
     }
     func books() async throws -> [Item] {
         let b: Box<Items> = try await get(url(base!, "/library/sections/\(library!)/all", ["type": "9"], token: token))
@@ -270,10 +272,36 @@ struct PlexError: LocalizedError {
         q["id"] = id
         _ = try await data(url(base!, "/library/sections/\(library!)/all", q, token: token), method: "PUT")
     }
+    // Moves one book to another author, the way Plex Web's "Artist" field does. Only this book changes.
+    func moveBook(_ id: String, toAuthor artistID: String) async throws {
+        try await edit(id, ["artist.id.value": artistID])
+    }
+    // An author Plex doesn't have yet. This is a guess at what Plex wants, so callers check the result.
+    func moveBook(_ id: String, toNewAuthor name: String) async throws {
+        try await edit(id, ["artist.title.value": name])
+    }
+    // Authors as Plex has them (before any changes made only in Shelf), by name.
+    var authorNames: [String: String] = [:]   // author's Plex ID → name
+    var authors: [(name: String, id: String)] {
+        authorNames.map { (name: $0.value, id: $0.key) }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
     // Titles Plex wouldn't accept are remembered on this phone instead.
     func renamed(_ books: [Item]) -> [Item] {
         let local = UserDefaults.standard.dictionary(forKey: Scope.key("titles")) as? [String: String] ?? [:]
-        return books.map { var b = $0; b.title = local[b.id] ?? b.title; return b }
+        let authors = UserDefaults.standard.dictionary(forKey: Scope.key("authors")) as? [String: String] ?? [:]
+        return books.map {
+            var b = $0
+            b.title = local[b.id] ?? b.title
+            if let a = authors[b.id] { b.parentTitle = a }
+            return b
+        }
+    }
+    // The author shown for one book, when it isn't the one Plex has. An empty name goes back to Plex's.
+    // Plex keeps a single author entry for all of a person's books, so this is kept on the phone.
+    func setAuthor(_ id: String, _ name: String) {
+        var authors = UserDefaults.standard.dictionary(forKey: Scope.key("authors")) as? [String: String] ?? [:]
+        authors[id] = name.isEmpty ? nil : name
+        UserDefaults.standard.set(authors, forKey: Scope.key("authors"))
     }
     private func keepLocally(_ id: String, _ title: String?) {
         var local = UserDefaults.standard.dictionary(forKey: Scope.key("titles")) as? [String: String] ?? [:]
@@ -422,6 +450,13 @@ struct PlexError: LocalizedError {
     }
     func remove(_ book: String, fromCollection id: String) async throws {
         _ = try await data(url(base!, "/library/collections/\(id)/items/\(book)", token: token), method: "DELETE")
+    }
+    // Sets a book's or collection's cover from a photo, or from an image link.
+    func setCover(_ id: String, jpeg: Data) async throws {
+        _ = try await data(url(base!, "/library/metadata/\(id)/posters", token: token), method: "POST", timeout: 120, jpeg: jpeg)
+    }
+    func setCover(_ id: String, link: String) async throws {
+        _ = try await data(url(base!, "/library/metadata/\(id)/posters", ["url": link], token: token), method: "POST")
     }
     func renameCollection(_ id: String, to name: String) async throws {
         _ = try await data(url(base!, "/library/sections/\(library!)/all",

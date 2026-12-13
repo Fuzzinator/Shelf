@@ -73,12 +73,24 @@ struct MatchSearch: View {
         List {
             Section("Search for") {
                 HStack {
-                    TextField("Title", text: $title, axis: .vertical).textFieldStyle(.roundedBorder)
-                    Button { title = "" } label: { Image(systemName: "xmark.circle.fill") }
-                        .buttonStyle(.borderless).accessibilityLabel("Clear")
+                    TextField("Title", text: $title).textFieldStyle(.roundedBorder)
+                        .submitLabel(.search).onSubmit { if !title.isEmpty { search() } }
+                    if !title.isEmpty {
+                        Button { title = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                            .buttonStyle(.borderless).accessibilityLabel("Clear title")
+                    }
                 }
             }
-            Section("Author (optional)") { TextField("Author", text: $author).textFieldStyle(.roundedBorder) }
+            Section("Author (optional)") {
+                HStack {
+                    TextField("Author", text: $author).textFieldStyle(.roundedBorder)
+                        .submitLabel(.search).onSubmit { if !title.isEmpty { search() } }
+                    if !author.isEmpty {
+                        Button { author = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                            .buttonStyle(.borderless).accessibilityLabel("Clear author")
+                    }
+                }
+            }
             Picker("Source", selection: $source) { ForEach(["Audible", "Apple Books", "Open Library"], id: \.self) { Text($0) } }
             Button("Search") { search() }.disabled(title.isEmpty)
             if let status { Text(status).foregroundStyle(.secondary) }

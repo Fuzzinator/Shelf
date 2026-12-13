@@ -1,5 +1,6 @@
 import SwiftUI
 import AVKit
+import PhotosUI
 
 extension AudibleBook {
     // Other catalogs, for books Audible doesn't list.
@@ -33,6 +34,8 @@ struct EditBook: View {
     @Environment(\.dismiss) private var dismiss
     let book: Item
     @State private var title = ""
+    @State private var author = ""
+    @State private var originalAuthor = ""
     @State private var narrator = ""
     @State private var series = ""
     @State private var publisher = ""
@@ -43,6 +46,15 @@ struct EditBook: View {
     var body: some View {
         Form {
             Section("Title") { TextField("Title", text: $title) }
+            Section {
+                TextField("Author", text: $author)
+                ForEach(authorMatches, id: \.id) { a in
+                    Button { author = a.name } label: { Label(a.name, systemImage: "person.crop.circle") }
+                }
+            } header: { Text("Author") } footer: {
+                Text("Pick an existing author to move just this book to them in Plex. A name Plex doesn’t have yet is saved in Shelf on this phone if Plex won’t take it.")
+            }
+            if plex.isOwner { CoverEditor(id: book.id, thumb: original?.thumb ?? book.thumb) }
             Section("Narrators, separated by commas") { TextField("Narrator", text: $narrator) }
             Section("Series") { TextField("Series", text: $series) }
             Section("Publisher") { TextField("Publisher", text: $publisher) }
@@ -59,9 +71,37 @@ struct EditBook: View {
         }
         .task {
             guard let i = try? await plex.details(book) else { message = "Couldn’t load this book."; return }
-            original = i; title = i.title; narrator = i.narrators; publisher = i.studio ?? ""; summary = i.summary ?? ""
+            original = i; title = i.title
+            originalAuthor = plex.renamed([i]).first?.parentTitle ?? ""   // as shown in Shelf, including any change made here
+            author = originalAuthor; narrator = i.narrators; publisher = i.studio ?? ""; summary = i.summary ?? ""
             series = i.series.replacingOccurrences(of: "Series: ", with: "")
         }
+    }
+    // Authors already in the library that match what's typed, for picking instead of typing out.
+    private var authorMatches: [(name: String, id: String)] {
+        let typed = author.trimmingCharacters(in: .whitespaces)
+        guard !typed.isEmpty, typed != originalAuthor else { return [] }
+        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+        return Array(plex.authors.filter {
+            $0.name.range(of: typed, options: options) != nil && $0.name.compare(typed, options: options) != .orderedSame
+        }.prefix(4))
+    }
+    // Moves this book to another author in Plex, and checks that it took. When Plex doesn't take it,
+    // the author is kept in Shelf on this phone instead, and the answer says so.
+    private func moveToAuthor(_ name: String) async -> String? {
+        let existing = plex.authors.first { $0.name.compare(name, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame }
+        var reason = ""
+        do {
+            if let existing { try await plex.moveBook(book.id, toAuthor: existing.id) }
+            else { try await plex.moveBook(book.id, toNewAuthor: name) }
+            try? await Task.sleep(for: .milliseconds(600))
+            let now = try? await plex.details(Item(ratingKey: book.id, title: ""))
+            if now?.parentTitle?.caseInsensitiveCompare(name) == .orderedSame { plex.setAuthor(book.id, ""); return nil }
+        } catch { reason = " (\(error.localizedDescription))" }
+        plex.setAuthor(book.id, name)
+        return existing == nil
+            ? "Plex didn’t take a new author name\(reason), so “\(name)” is saved in Shelf on this phone. Pick an existing author to change it in Plex."
+            : "Plex didn’t accept the author change\(reason), so “\(name)” is saved in Shelf on this phone."
     }
     // Sends only what changed.
     private func save() {
@@ -72,11 +112,18 @@ struct EditBook: View {
         if publisher != o.studio ?? "" { b.publisher_name = publisher }
         if narrator != o.narrators { b.narrators = narrator.split(separator: ",").map { .init(name: $0.trimmingCharacters(in: .whitespaces)) } }
         if series != o.series.replacingOccurrences(of: "Series: ", with: "") { b.series = [.init(title: series)] }
+        let newAuthor = author.trimmingCharacters(in: .whitespaces)
         Task {
-            do {
-                if let problem = try await plex.save(b, to: book.id) { message = problem; plex.revision += 1 }
-                else { plex.revision += 1; dismiss() }
-            } catch { message = error.localizedDescription }
+            var notes: [String] = []
+            if newAuthor != originalAuthor {
+                // Blank, or Plex's own name again, just drops any change made only in Shelf.
+                if newAuthor.isEmpty || newAuthor == (o.parentTitle ?? "") { plex.setAuthor(book.id, "") }
+                else if let note = await moveToAuthor(newAuthor) { notes.append(note) }
+            }
+            do { if let problem = try await plex.save(b, to: book.id) { notes.append(problem) } }
+            catch { notes.append(error.localizedDescription) }
+            plex.revision += 1
+            if notes.isEmpty { dismiss() } else { message = notes.joined(separator: "\n") }
         }
     }
 }
@@ -157,4 +204,72 @@ struct CarMode: View {
 struct AirPlayButton: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView { AVRoutePickerView() }
     func updateUIView(_ view: AVRoutePickerView, context: Context) {}
+}
+
+// Sets the cover of a book or collection, from a photo or an image link. It's saved to Plex right away.
+struct CoverEditor: View {
+    @Environment(Plex.self) private var plex
+    let id: String
+    var thumb: String?
+    @State private var shown: String?
+    @State private var photo: PhotosPickerItem?
+    @State private var link = ""
+    @State private var status: String?
+    @State private var busy = false
+
+    var body: some View {
+        Section {
+            HStack(spacing: 16) {
+                Cover(book: Item(ratingKey: id, title: "", thumb: shown ?? thumb)).frame(width: 90)
+                VStack(alignment: .leading, spacing: 12) {
+                    PhotosPicker(selection: $photo, matching: .images) { Label("Choose a photo", systemImage: "photo") }
+                    if busy { ProgressView() }
+                }
+            }
+            HStack {
+                TextField("Or paste an image link", text: $link)
+                    .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .submitLabel(.go).onSubmit { useLink() }
+                if !link.isEmpty { Button("Use") { useLink() }.buttonStyle(.borderless) }
+            }
+            if let status { Text(status).font(.footnote).foregroundStyle(.secondary) }
+        } header: { Text("Cover") }
+        .disabled(busy)
+        .onChange(of: photo) { _, item in
+            guard let item else { return }
+            Task {
+                busy = true; status = "Uploading…"
+                if let data = try? await item.loadTransferable(type: Data.self), let jpeg = Self.jpeg(data) {
+                    await change { try await plex.setCover(id, jpeg: jpeg) }
+                } else { status = "Couldn’t read that photo." }
+                photo = nil; busy = false
+            }
+        }
+    }
+    private func useLink() {
+        guard let u = URL(string: link.trimmingCharacters(in: .whitespaces)), u.scheme?.hasPrefix("http") == true else {
+            status = "That isn’t a web address for an image."; return
+        }
+        Task { busy = true; status = "Saving…"; await change { try await plex.setCover(id, link: u.absoluteString) }; link = ""; busy = false }
+    }
+    private func change(_ work: () async throws -> Void) async {
+        do {
+            try await work()
+            try? await Task.sleep(for: .seconds(1.5))   // give Plex a moment to store the cover
+            plex.revision += 1
+            shown = (try? await plex.details(Item(ratingKey: id, title: "")))?.thumb
+            status = "Cover updated."
+        } catch { status = "Couldn’t set the cover. \(error.localizedDescription)" }
+    }
+    // Smaller than a phone photo: covers are shown small, and uploads can be slow away from home.
+    private static func jpeg(_ data: Data) -> Data? {
+        guard let image = UIImage(data: data) else { return nil }
+        let longest = max(image.size.width, image.size.height)
+        let scale = min(1, 1400 / longest)
+        let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+        let format = UIGraphicsImageRendererFormat(); format.scale = 1
+        return UIGraphicsImageRenderer(size: size, format: format).jpegData(withCompressionQuality: 0.85) { _ in
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }
+    }
 }

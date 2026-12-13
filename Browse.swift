@@ -27,6 +27,7 @@ struct BrowseView: View {
     @State private var matching: Item?
     @State private var doomed: Doomed?
     @State private var renaming: Node?
+    @State private var coverFor: Node?
     @State private var newName = ""
     @State private var deleting: String?
     @State private var jump: String?
@@ -74,6 +75,13 @@ struct BrowseView: View {
             Button("Delete", role: .destructive) { change { try await plex.deleteCollection(id) } }
             Button("Cancel", role: .cancel) {}
         } message: { _ in Text("Are you sure? This cannot be undone. Your books and files are not deleted.") }
+        .sheet(item: $coverFor) { c in
+            NavigationStack {
+                Form { CoverEditor(id: c.ratingKey ?? "", thumb: c.thumb) }
+                    .navigationTitle(c.title).navigationBarTitleDisplayMode(.inline)
+                    .toolbar { Button("Done") { coverFor = nil } }
+            }
+        }
         .sheet(item: $doomed) { DeleteSheet(doomed: $0) }
         .sheet(item: $pick) { CollectionSheet(ids: $0.ids, suggested: $0.name) }
         .sheet(item: $matching) { MatchSheet(book: $0) }
@@ -120,6 +128,7 @@ struct BrowseView: View {
         if n.type == "collection" { Button("Play collection", systemImage: "play.fill") { playCollection(n) } }
         if plex.isOwner, n.type == "collection", let id = n.ratingKey {
             Button("Rename", systemImage: "pencil") { newName = n.title; renaming = n }
+            Button("Change cover", systemImage: "photo") { coverFor = n }
             Button("Delete collection", systemImage: "trash", role: .destructive) { deleting = id }
         }
         if n.ratingKey == nil {

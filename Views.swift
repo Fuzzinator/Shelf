@@ -216,6 +216,8 @@ struct LibraryView: View {
         var paths = plex.cachedPaths()
         do {
             let raw = try await plex.books()
+            plex.authorNames = Dictionary(raw.compactMap { b in b.parentRatingKey.flatMap { id in b.parentTitle.map { (id, $0) } } },
+                                          uniquingKeysWith: { a, _ in a })
             func publish() {
                 (books, series) = Series.build(plex.renamed(raw), paths: paths)
                 plex.suggestions = series
