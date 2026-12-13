@@ -1,4 +1,5 @@
 import SwiftUI
+import AppIntents
 import Network
 
 enum Prefs {
@@ -7,7 +8,7 @@ enum Prefs {
         d.register(defaults: ["cellStream": true, "cellQuality": 0, "cellDownloads": false, "skipBack": 15,
                               "skipForward": 30, "rewind": 0, "speed": 1.0, "syncProgress": true,
                               "downloadQuality": 0, "removeFinished": false, "offline": false, "lowData": false,
-                              "autoNext": false, "autoNextAt": 90])
+                              "autoNext": false, "autoNextAt": 90, "autoClean": false, "autoCleanGB": 5])
     }
 }
 
@@ -101,6 +102,11 @@ struct SettingsView: View {
                 NavigationLink { AppearanceSettings() } label: {
                     SettingLabel("Appearance", symbol: "paintbrush.fill", color: .indigo, detail: ["light": "Light", "dark": "Dark"][theme] ?? "System")
                 }
+            }
+            Section {
+                ShortcutsLink()
+            } header: { Text("Siri & Shortcuts") } footer: {
+                Text("Try “Resume Shelf”, “Play Mistborn in Shelf”, “Pause Shelf”, or “Set a sleep timer in Shelf”. Each is also an action you can use in the Shortcuts app.")
             }
             if plex.isOwner {
                 Section {
@@ -198,7 +204,7 @@ struct DownloadSettings: View {
         Form {
             Section {
                 LabeledContent("Downloaded books", value: "\(downloads.saved.count)")
-                LabeledContent("Storage used", value: used)
+                NavigationLink { StorageView() } label: { LabeledContent("Storage", value: used) }
             }
             Section {
                 Picker("Download quality", selection: $downloadQuality) {

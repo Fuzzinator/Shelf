@@ -28,7 +28,7 @@ struct Item: Codable, Identifiable, Hashable {
     var id: String { ratingKey }
     var author: String { parentTitle ?? "Unknown author" }
     struct Medium: Codable, Hashable { let Part: [FilePart] }
-    struct FilePart: Codable, Hashable { let key: String; var file: String? }
+    struct FilePart: Codable, Hashable { let key: String; var file: String?; var size: Int64? }
 }
 private struct Box<T: Decodable>: Decodable { let MediaContainer: T }
 private struct Items: Decodable { var Metadata: [Item]? }

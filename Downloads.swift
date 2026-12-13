@@ -44,6 +44,14 @@ struct Failure: Identifiable { let book: Item; let tracks: [Item]; let message: 
     func start(_ book: Item, tracks: [Item], plex: Plex, kbps: Int? = nil) {
         guard jobs[book.id] == nil, !tracks.isEmpty else { return }
         if Mode.offline { error = "Offline mode is on. Turn it off in Settings to download."; return }
+        // Make sure there's room first, clearing finished books if that's turned on. A book already partly
+        // downloaded only needs the rest.
+        let need = max(Self.expectedBytes(tracks, kbps: kbps ?? Prefs.d.integer(forKey: "downloadQuality")) - Self.bytes(book.id), 0)
+        trimIfLow(Services.player, extra: need)
+        if need > 0, Self.freeBytes < need + 300_000_000 {
+            error = "There isn’t enough space on this iPhone for “\(book.title)”. It needs about \(need.formatted(.byteCount(style: .file))) and \(Self.freeBytes.formatted(.byteCount(style: .file))) is free. Remove some downloads in Settings › Downloads › Storage."
+            return
+        }
         progress[book.id] = 0; error = nil; active[book.id] = book; failed[book.id] = nil
         let kbps = kbps ?? Prefs.d.integer(forKey: "downloadQuality")   // 0 = original file
         pending[book.id] = Pending(book: book, tracks: tracks, kbps: kbps); persistPending()

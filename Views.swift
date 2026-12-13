@@ -2,9 +2,10 @@ import SwiftUI
 
 @main struct ShelfApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @State private var plex = Plex()
-    @State private var player = Player()
-    @State private var downloads = Downloads()
+    // Shared with Siri and Shortcuts, which can start playback before the app has opened.
+    @State private var plex = Services.plex
+    @State private var player = Services.player
+    @State private var downloads = Services.downloads
     @AppStorage("theme") private var theme = "system"
     init() {
         // Keep cover art on the phone instead of fetching it again each time a screen appears.
@@ -158,7 +159,12 @@ struct LibraryView: View {
         .id(plex.sourceID)   // a different library starts every tab fresh
         .alert(player.notice ?? "", isPresented: Binding(get: { player.notice != nil }, set: { if !$0 { player.notice = nil } })) {}
         .task(id: plex.sourceID) { books = []; series = []; loading = true; await load() }
-        .onChange(of: phase) { if phase == .active { Task { await player.sync(plex, books: Array(plex.known.values), force: false) } } }
+        .onChange(of: phase) {
+            if phase == .active {
+                downloads.trimIfLow(player)
+                Task { await player.sync(plex, books: Array(plex.known.values), force: false) }
+            }
+        }
         .alert("Remove this download?", isPresented: Binding(get: { player.removal != nil }, set: { if !$0 { player.removal = nil } }), presenting: player.removal) { b in
             Button("Remove", role: .destructive) { downloads.remove(b.id) }
             Button("Cancel", role: .cancel) {}
@@ -228,6 +234,9 @@ struct LibraryView: View {
                 player.update(plex.known)
             }
             publish()
+            // So Siri can find books by name, even before Shelf has loaded the library.
+            Catalog.save(books, source: plex.sourceID)
+            ShelfShortcuts.updateAppShortcutParameters()
             downloads.resume(plex: plex)
             downloads.update(plex.known, plex: plex)
             loading = false

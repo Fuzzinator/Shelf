@@ -45,6 +45,7 @@ phone and your server.
 - Car mode: giant buttons, dark screen, screen stays on
 - A listening log, so if you skip somewhere by accident you can get back
 - Up Next queue
+- Siri and Shortcuts: "Resume Shelf", "Play Mistborn in Shelf", "Pause Shelf", sleep timer, skip back and forward
 
 </td>
 <td width="50%" valign="top">
@@ -64,7 +65,8 @@ phone and your server.
 - Downloads keep going after you leave the app
 - A dropped connection picks up where it left off instead of starting over
 - Can grab the next book in a collection when you're getting close to the end
-- Can delete books after you finish them
+- Can delete books after you finish them, or clear finished ones on its own when the phone gets low on space
+- A storage page shows how big each book is, so you can see what's eating your space and remove a few at once
 - Follows your Wi‑Fi and mobile data settings
 
 </td>
@@ -175,6 +177,23 @@ get there, Shelf looks for a collection the book is in and downloads whatever co
 number if it found one, and otherwise it goes by the order of the collection. Books you've already finished get
 skipped. It'll wait for Wi‑Fi unless you've said downloads on mobile data are OK.
 
+### Siri and Shortcuts
+
+Shelf shows up in the Shortcuts app and answers to a few phrases out loud: "Resume Shelf", "Play (book) in Shelf",
+"Pause Shelf", "Set a sleep timer in Shelf", "Skip back in Shelf", "What's playing in Shelf". Starting a book opens the
+app, since iOS only lets an app begin playing from the foreground. Pausing, skipping and the sleep timer don't need to.
+
+For Siri to find a book by name before the app has loaded your library, Shelf keeps a short list of titles and authors
+on the phone. It's refreshed each time the library loads.
+
+### Storage
+
+Downloads can add up, so there's a storage page under Settings › Downloads. It shows how much Shelf uses compared to
+what else is on the phone, lists every download by size, and lets you remove one or a bunch. With "Free up space
+automatically" on, Shelf clears finished books when free space drops below the amount you pick: whichever you
+listened to longest ago goes first, and never the book that's playing. It also checks before starting a download, and
+tells you if there isn't room.
+
 ### Offline mode
 
 With offline mode on, Shelf doesn't make any network requests at all. You only see what's downloaded, your
@@ -192,6 +211,8 @@ It's all SwiftUI, with no third-party packages.
 | `Player.swift` | Playback, saved positions, sleep timer, auto-downloading |
 | `Sound.swift` | Volume boost and leveling |
 | `Sync.swift` | Keeping progress in sync with Plex |
+| `Intents.swift` | Siri and Shortcuts: the actions, the book list Siri searches, and the phrases |
+| `Storage.swift` | Download sizes, free space, and clearing finished books |
 | `Downloads.swift` | The download queue, plus the foreground and background download code |
 | `Series.swift` | Series detection |
 | `Views.swift` | App setup, tabs, the book page, Now Playing, offline prompts |
