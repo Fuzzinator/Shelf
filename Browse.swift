@@ -13,6 +13,10 @@ struct Node: Decodable, Identifiable {
     var fileName: String { Media?.first?.Part.first?.file.map { ($0 as NSString).lastPathComponent } ?? title }
 }
 
+// Where a folder or collection leads. The links between books, collections and folders are value-based, with
+// their destinations registered once at the root of each tab, rather than each link carrying its own screen.
+struct BrowseRoute: Hashable { let title, path: String }
+
 struct BrowseView: View {
     @Environment(Plex.self) private var plex
     @Environment(Player.self) private var player
@@ -112,7 +116,7 @@ struct BrowseView: View {
         if n.type == "album", let book = n.ratingKey.flatMap({ plex.known[$0] }) ?? n.item {
             BookTile(book: book, collection: collectionID)
         } else {
-            NavigationLink { BrowseView(title: n.title, path: n.key) } label: {
+            NavigationLink(value: BrowseRoute(title: n.title, path: n.key)) {
                 VStack(alignment: .leading, spacing: 6) {
                     if let item = n.item { Cover(book: item) }
                     else { Color.secondary.opacity(0.15).aspectRatio(1, contentMode: .fit).clipShape(RoundedRectangle(cornerRadius: 8)) }
@@ -145,7 +149,7 @@ struct BrowseView: View {
                 if status != nil { statusRow }
                 ForEach(shownNodes) { n in
                     if n.type == "album", let book = n.ratingKey.flatMap({ plex.known[$0] }) ?? n.item {
-                        NavigationLink { BookView(book: book) } label: { row(book, book.title, n.parentTitle) }
+                        NavigationLink(value: book) { row(book, book.title, n.parentTitle) }
                             .modifier(BookActions(book: book, collection: collectionID))
                     } else if n.type == "track" {
                         HStack {
@@ -170,7 +174,7 @@ struct BrowseView: View {
                             }
                         }
                     } else {
-                        NavigationLink { BrowseView(title: n.title, path: n.key) } label: {
+                        NavigationLink(value: BrowseRoute(title: n.title, path: n.key)) {
                             if let item = n.item { row(item, n.title, n.childCount.map { $0 == 1 ? "1 book" : "\($0) books" }) }
                             else { Label(n.title, systemImage: "folder") }
                         }

@@ -294,7 +294,6 @@ struct HomeView: View {
             }
             .safeAreaInset(edge: .top, spacing: 0) { OfflineBanner() }
             .navigationTitle("Home")
-            .toolbarTitleMenu { if plex.sources.count > 1 { SourceMenu() } }
             .navigationDestination(for: Item.self) { BookView(book: $0) }
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search books")
             .refreshable { await reload() }
@@ -324,6 +323,8 @@ struct LibraryTab: View {
     @Environment(Downloads.self) private var downloads
     @AppStorage("sort") private var sort = "Title"
     @AppStorage("filter") private var filter = "All"
+    @AppStorage("progressFilter") private var progress = "All"
+    @AppStorage("matchFilter") private var match = "All"
     @AppStorage("libraryLayout") private var layout = "grid"
     @AppStorage("offline") private var offline = false
     @State private var search = ""
@@ -334,15 +335,27 @@ struct LibraryTab: View {
     private var shown: [Item] {
         plex.all(downloads).filter { b in
             if !search.isEmpty && !plex.matches(b, search) { return false }
-            switch filter {
-            case "In progress": return player.marks[b.id] != nil && !player.finished(b)
-            case "Not started": return player.marks[b.id] == nil && (b.viewedLeafCount ?? 0) == 0 && !player.finished(b)
-            case "Unfinished": return !player.finished(b)
-            case "Finished": return player.finished(b)
-            case "Downloaded": return downloads.saved[b.id] != nil
-            case "Not in a collection": return !plex.collected.contains(b.id)
-            default: return true
+            switch progress {
+            case "In progress": if !(player.marks[b.id] != nil && !player.finished(b)) { return false }
+            case "Not started": if !(player.marks[b.id] == nil && (b.viewedLeafCount ?? 0) == 0 && !player.finished(b)) { return false }
+            case "Unfinished": if player.finished(b) { return false }
+            case "Finished": if !player.finished(b) { return false }
+            default: break
             }
+            switch filter {
+            case "Downloaded": if downloads.saved[b.id] == nil { return false }
+            case "Not in a collection": if plex.collected.contains(b.id) { return false }
+            default: break
+            }
+            // Matching is only offered to the server's owner, since only they can fix it.
+            if plex.isOwner {
+                switch match {
+                case "Matched": if !b.isMatched { return false }
+                case "Unmatched": if b.isMatched { return false }
+                default: break
+                }
+            }
+            return true
         }.sorted {
             switch sort {
             case "Author": return ($0.author, $0.title) < ($1.author, $1.title)
@@ -377,9 +390,12 @@ struct LibraryTab: View {
             }
             .overlay { ScrubLetter(letter: letter) }
             .animation(.easeOut(duration: 0.15), value: letter)
+            .onAppear {
+                // Progress used to be part of "Show"; move a saved choice over.
+                if ["In progress", "Not started", "Unfinished", "Finished"].contains(filter) { progress = filter; filter = "All" }
+            }
             .safeAreaInset(edge: .top, spacing: 0) { OfflineBanner() }
             .navigationTitle(plex.sources.count > 1 ? plex.current?.libraryTitle ?? "Library" : "Library")
-            .toolbarTitleMenu { if plex.sources.count > 1 { SourceMenu() } }
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search books")
             .navigationDestination(for: Item.self) { BookView(book: $0) }
             .refreshable { await reload() }
@@ -389,11 +405,17 @@ struct LibraryTab: View {
                     if plex.sources.count > 1 { Menu("Switch library", systemImage: "books.vertical.circle") { SourceMenu() } }
                     LayoutPicker(layout: $layout)
                     Picker("Sort by", selection: $sort) { ForEach(["Title", "Author", "Recently added", "Release date", "Rating"], id: \.self) { Text($0) } }
-                    Picker("Show", selection: $filter) { ForEach(["All", "In progress", "Not started", "Unfinished", "Finished", "Downloaded", "Not in a collection"], id: \.self) { Text($0) } }
-                } label: { Image(systemName: "line.3.horizontal.decrease.circle") }
+                    // Each group narrows the list on its own, so they combine: finished books that are downloaded, and so on.
+                    Picker("Progress", selection: $progress) { ForEach(["All", "In progress", "Not started", "Unfinished", "Finished"], id: \.self) { Text($0) } }
+                    Picker("Show", selection: $filter) { ForEach(["All", "Downloaded", "Not in a collection"], id: \.self) { Text($0) } }
+                    if plex.isOwner {
+                        Picker("Match", selection: $match) { ForEach(["All", "Matched", "Unmatched"], id: \.self) { Text($0) } }
+                    }
+                } label: { Image(systemName: filtered ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle") }
             }
         }
     }
+    private var filtered: Bool { progress != "All" || filter != "All" || (plex.isOwner && match != "All") }
     private func target(_ letter: String, _ list: [Item]) -> String? {
         jumpTarget(letter, list) { sort == "Author" ? $0.author : $0.title }
     }

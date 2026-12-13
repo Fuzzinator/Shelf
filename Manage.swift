@@ -64,8 +64,8 @@ struct FixAllView: View {
     @State private var manual: Item?
     @State private var details: Item?
     @State private var before = 0
-    // Books skipped, so they aren't suggested again. Kept per server.
-    @State private var skipped: [String] = Prefs.d.stringArray(forKey: Scope.key("skippedMatches")) ?? []
+    // Books skipped, so they aren't suggested again. Kept per server, in Plex's state so it survives leaving this page.
+    private var skipped: [String] { plex.skippedMatches }
     @State private var selected: Set<String> = []
     // Skipped books being worked through one at a time, and which one is open.
     private enum Step: Identifiable {
@@ -98,7 +98,7 @@ struct FixAllView: View {
             }
         }
         .task(id: "\(everything)-\(plex.known.count)-\(skipped.count)") {   // again once the library has loaded
-            queue = plex.known.values.filter { !skipped.contains($0.id) && (everything || ($0.summary ?? "").isEmpty || $0.thumb == nil) }
+            queue = plex.known.values.filter { !skipped.contains($0.id) && (everything || !$0.isMatched) }
                 .sorted { $0.title < $1.title }
         }
         .task(id: queue.first?.id) {
@@ -183,17 +183,14 @@ struct FixAllView: View {
     private var selectedBooks: [Item] { skippedBooks.filter { selected.contains($0.id) } }
 
     private func skip(_ book: Item) {
-        if !skipped.contains(book.id) { skipped.append(book.id) }
-        saveSkipped()
+        if !skipped.contains(book.id) { plex.setSkipped(skipped + [book.id]) }
         queue.removeAll { $0.id == book.id }
     }
     // Puts books back in the review.
     private func unskip(_ ids: [String]) {
-        skipped.removeAll { ids.contains($0) }
+        plex.setSkipped(skipped.filter { !ids.contains($0) })
         selected.subtract(ids)
-        saveSkipped()
     }
-    private func saveSkipped() { Prefs.d.set(skipped, forKey: Scope.key("skippedMatches")) }
 
     // Opens the first of the chosen books; the rest follow as each is closed.
     private func work(_ steps: [Step]) {

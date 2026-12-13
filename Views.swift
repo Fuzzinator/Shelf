@@ -139,6 +139,7 @@ struct LibraryView: View {
         NavigationStack {
             BrowseView(title: "Collections", path: "/library/sections/\(plex.library ?? "")/collections", showDownloads: true)
                 .navigationDestination(for: Item.self) { BookView(book: $0) }
+                .navigationDestination(for: BrowseRoute.self) { BrowseView(title: $0.title, path: $0.path) }
         }
             .id("collections-\(plex.library ?? "")-\(resets[2])")
             .modifier(MiniPlayer())
@@ -147,6 +148,7 @@ struct LibraryView: View {
         NavigationStack {
             SettingsView()
                 .navigationDestination(for: Item.self) { BookView(book: $0) }
+                .navigationDestination(for: BrowseRoute.self) { BrowseView(title: $0.title, path: $0.path) }
         }
             .id("settings-\(resets[3])")
             .modifier(MiniPlayer())

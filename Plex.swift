@@ -259,6 +259,7 @@ struct PlexError: LocalizedError {
         d.set(s.server, forKey: "server"); d.set(s.serverName, forKey: "serverName"); d.set(s.owned, forKey: "owner")
         Scope.server = Scope.name(for: s.server)
         lastGood = .distantPast
+        skippedMatches = UserDefaults.standard.stringArray(forKey: Scope.key("skippedMatches")) ?? []
         known = [:]; searchText = [:]; collected = []; collectionBooks = []; suggestions = []; authorNames = [:]
     }
     func books() async throws -> [Item] {
@@ -373,6 +374,12 @@ struct PlexError: LocalizedError {
     var collected: Set<String> = []
     var collectionBooks: [[String]] = []   // each collection's books, in the collection's order
     var revision = 0   // bumped after an edit so screens reload
+    // Books skipped in Fix matches, kept per server. Held here, not in the screen, so every visit sees the same list.
+    var skippedMatches: [String] = UserDefaults.standard.stringArray(forKey: Scope.key("skippedMatches")) ?? []
+    func setSkipped(_ ids: [String]) {
+        skippedMatches = ids
+        UserDefaults.standard.set(ids, forKey: Scope.key("skippedMatches"))
+    }
     var known: [String: Item] = [:]   // books with their cleaned titles
     func info(_ id: String) async throws -> FileInfo? {
         struct Files: Decodable { var Metadata: [FileInfo]? }
@@ -544,4 +551,9 @@ extension Plex {
         }
         return nil
     }
+}
+
+extension Item {
+    // Has the details a match brings: a summary and a cover.
+    var isMatched: Bool { !(summary ?? "").isEmpty && thumb != nil }
 }
