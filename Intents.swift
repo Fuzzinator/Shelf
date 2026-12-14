@@ -193,32 +193,6 @@ struct ShelfShortcuts: AppShortcutsProvider {
             systemImageName: "book"
         )
 
-        // Apply the same pattern to the remaining shortcuts.
-    }
-}
-struct ShelfShortcuts: AppShortcutsProvider {
-    static var appShortcuts: [AppShortcut] {
-        AppShortcut(
-            intent: ResumeBookIntent(),
-            phrases: [
-                "Resume \(.applicationName)",
-                "Resume my book in \(.applicationName)",
-                "Continue my book in \(.applicationName)"
-            ],
-            shortTitle: "Resume Listening",
-            systemImageName: "play.circle"
-        )
-
-        AppShortcut(
-            intent: PlayBookIntent(),
-            phrases: [
-                "Play \(\.$book) in \(.applicationName)",
-                "Listen to \(\.$book) in \(.applicationName)"
-            ],
-            shortTitle: "Play a Book",
-            systemImageName: "book"
-        )
-
         AppShortcut(
             intent: PauseBookIntent(),
             phrases: [
