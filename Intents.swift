@@ -172,28 +172,101 @@ struct WhatsPlayingIntent: AppIntent {
 
 struct ShelfShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
-        [
-            AppShortcut(intent: ResumeBookIntent(),
-                        phrases: ["Resume \(.applicationName)", "Resume my book in \(.applicationName)", "Continue my book in \(.applicationName)"],
-                        shortTitle: "Resume Listening", systemImageName: "play.circle"),
-            AppShortcut(intent: PlayBookIntent(),
-                        phrases: ["Play \(\.$book) in \(.applicationName)", "Listen to \(\.$book) in \(.applicationName)"],
-                        shortTitle: "Play a Book", systemImageName: "book"),
-            AppShortcut(intent: PauseBookIntent(),
-                        phrases: ["Pause \(.applicationName)", "Pause my book in \(.applicationName)"],
-                        shortTitle: "Pause", systemImageName: "pause.circle"),
-            AppShortcut(intent: SleepTimerIntent(),
-                        phrases: ["Set a sleep timer in \(.applicationName)", "Start the sleep timer in \(.applicationName)"],
-                        shortTitle: "Sleep Timer", systemImageName: "moon.zzz"),
-            AppShortcut(intent: SkipBackIntent(),
-                        phrases: ["Skip back in \(.applicationName)", "Go back in \(.applicationName)"],
-                        shortTitle: "Skip Back", systemImageName: "gobackward.15"),
-            AppShortcut(intent: SkipForwardIntent(),
-                        phrases: ["Skip forward in \(.applicationName)", "Skip ahead in \(.applicationName)"],
-                        shortTitle: "Skip Forward", systemImageName: "goforward.30"),
-            AppShortcut(intent: WhatsPlayingIntent(),
-                        phrases: ["What’s playing in \(.applicationName)", "What book am I listening to in \(.applicationName)"],
-                        shortTitle: "What’s Playing", systemImageName: "waveform"),
-        ]
+        AppShortcut(
+            intent: ResumeBookIntent(),
+            phrases: [
+                "Resume \(.applicationName)",
+                "Resume my book in \(.applicationName)",
+                "Continue my book in \(.applicationName)"
+            ],
+            shortTitle: "Resume Listening",
+            systemImageName: "play.circle"
+        )
+
+        AppShortcut(
+            intent: PlayBookIntent(),
+            phrases: [
+                "Play \(\.$book) in \(.applicationName)",
+                "Listen to \(\.$book) in \(.applicationName)"
+            ],
+            shortTitle: "Play a Book",
+            systemImageName: "book"
+        )
+
+        // Apply the same pattern to the remaining shortcuts.
+    }
+}
+struct ShelfShortcuts: AppShortcutsProvider {
+    static var appShortcuts: [AppShortcut] {
+        AppShortcut(
+            intent: ResumeBookIntent(),
+            phrases: [
+                "Resume \(.applicationName)",
+                "Resume my book in \(.applicationName)",
+                "Continue my book in \(.applicationName)"
+            ],
+            shortTitle: "Resume Listening",
+            systemImageName: "play.circle"
+        )
+
+        AppShortcut(
+            intent: PlayBookIntent(),
+            phrases: [
+                "Play \(\.$book) in \(.applicationName)",
+                "Listen to \(\.$book) in \(.applicationName)"
+            ],
+            shortTitle: "Play a Book",
+            systemImageName: "book"
+        )
+
+        AppShortcut(
+            intent: PauseBookIntent(),
+            phrases: [
+                "Pause \(.applicationName)",
+                "Pause my book in \(.applicationName)"
+            ],
+            shortTitle: "Pause",
+            systemImageName: "pause.circle"
+        )
+
+        AppShortcut(
+            intent: SleepTimerIntent(),
+            phrases: [
+                "Set a sleep timer in \(.applicationName)",
+                "Start the sleep timer in \(.applicationName)"
+            ],
+            shortTitle: "Sleep Timer",
+            systemImageName: "moon.zzz"
+        )
+
+        AppShortcut(
+            intent: SkipBackIntent(),
+            phrases: [
+                "Skip back in \(.applicationName)",
+                "Go back in \(.applicationName)"
+            ],
+            shortTitle: "Skip Back",
+            systemImageName: "gobackward.15"
+        )
+
+        AppShortcut(
+            intent: SkipForwardIntent(),
+            phrases: [
+                "Skip forward in \(.applicationName)",
+                "Skip ahead in \(.applicationName)"
+            ],
+            shortTitle: "Skip Forward",
+            systemImageName: "goforward.30"
+        )
+
+        AppShortcut(
+            intent: WhatsPlayingIntent(),
+            phrases: [
+                "What’s playing in \(.applicationName)",
+                "What book am I listening to in \(.applicationName)"
+            ],
+            shortTitle: "What’s Playing",
+            systemImageName: "waveform"
+        )
     }
 }
