@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  An iPhone app for listening to the audiobooks on your Plex server.
+  An iPhone app for listening to the audiobooks on your Plex or Audiobookshelf server.
 </p>
 
 <p align="center">
@@ -40,6 +40,7 @@ phone and your server.
 ### Listening
 - Remembers where you stopped in every book
 - Speed from 0.8× to 2×, and you pick how far the skip buttons jump
+- Sort by Author to browse authors and their books
 - Bookmarks with notes: save a spot, write down why, and jump back to it
 - Any book can have its own speed, skip times, rewind and sound settings
 - Backs up a few seconds when you hit play after a pause
@@ -209,7 +210,11 @@ It's all SwiftUI, with no third-party packages.
 
 | File | What's in it |
 | --- | --- |
-| `Plex.swift` | Sign in, servers, libraries, and all the Plex API calls |
+| `BookServer.swift` | What the app needs from any audiobook server, and how to add a new kind |
+| `PlexServer.swift` | Plex: sign in, servers, libraries and API calls |
+| `AudiobookshelfServer.swift`, `AudiobookshelfViews.swift` | Audiobookshelf: sign in and API calls |
+| `LibraryStore.swift` | The library in use, and which server type answers for it |
+| `Models.swift`, `LocalEdits.swift` | Books and files as the app sees them, and changes kept only on the phone |
 | `Player.swift` | Playback, saved positions, sleep timer, auto-downloading |
 | `Sound.swift` | Volume boost and leveling |
 | `Notes.swift` | Bookmarks, notes and per-book playback settings |

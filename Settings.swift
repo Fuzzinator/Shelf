@@ -55,7 +55,7 @@ struct OfflineError: LocalizedError {
 // Settings, ordered by how often each part is reached for: the library you're in, the connection switches
 // you flip on the go, then the everyday listening settings, then setup you rarely touch, with account last.
 struct SettingsView: View {
-    @Environment(Plex.self) private var plex
+    @Environment(LibraryStore.self) private var store
     @Environment(Player.self) private var player
     @Environment(Downloads.self) private var downloads
     @AppStorage("offline") private var offline = false
@@ -73,8 +73,8 @@ struct SettingsView: View {
                     HStack(spacing: 12) {
                         SettingIcon(symbol: "books.vertical.fill", color: .accentColor)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(plex.current?.libraryTitle ?? "Library").font(.headline)
-                            Text(plex.sources.count > 1 ? "\(plex.current?.serverName ?? "") · \(plex.sources.count) libraries" : plex.current?.serverName ?? "")
+                            Text(store.current?.libraryTitle ?? "Library").font(.headline)
+                            Text(store.sources.count > 1 ? "\(store.current?.serverName ?? "") · \(store.sources.count) libraries" : store.current?.serverName ?? "")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -108,17 +108,19 @@ struct SettingsView: View {
             } header: { Text("Siri & Shortcuts") } footer: {
                 Text("Try “Resume Shelf”, “Play Mistborn in Shelf”, “Pause Shelf”, or “Set a sleep timer in Shelf”. Each is also an action you can use in the Shortcuts app.")
             }
-            if plex.isOwner {
+            if store.isOwner {
                 Section {
-                    NavigationLink { BrowseView(title: "Folders", path: "/library/sections/\(plex.library ?? "")/folder") } label: {
-                        SettingLabel("Folders", symbol: "folder.fill", color: .cyan)
+                    if let folders = store.server.foldersPath {
+                        NavigationLink { BrowseView(title: "Folders", path: folders) } label: {
+                            SettingLabel("Folders", symbol: "folder.fill", color: .cyan)
+                        }
                     }
                     NavigationLink { SuggestedView() } label: { SettingLabel("Suggested collections", symbol: "rectangle.stack.badge.plus", color: .purple) }
                     NavigationLink { FixAllView() } label: { SettingLabel("Fix matches", symbol: "wand.and.stars", color: .mint) }
                 } header: { Text("Server tools") } footer: { Text("Only you see these, because you own this server.") }
             }
             Section {
-                Button { plex.revision += 1 } label: { SettingLabel("Refresh library", symbol: "arrow.clockwise", color: .gray) }
+                Button { store.revision += 1 } label: { SettingLabel("Refresh library", symbol: "arrow.clockwise", color: .gray) }
                     .foregroundStyle(.primary).disabled(offline)
                 Button("Sign out", role: .destructive) { signingOut = true }
             } header: { Text("Account") }
@@ -128,7 +130,7 @@ struct SettingsView: View {
             Button("Sign out", role: .destructive) {
                 player.stop(); downloads.removeAll(); player.marks = [:]; player.persist()
                 player.bookmarks = [:]; player.bookPrefs = [:]; player.persistBookData()
-                plex.signOut()
+                store.signOut()
             }
         } message: { Text("This also removes downloads, saved positions, bookmarks and per-book settings from this phone.") }
     }
@@ -176,17 +178,18 @@ struct PlaybackSettings: View {
                 Picker("Rewind after pausing", selection: $rewind) { ForEach([0, 5, 10, 30], id: \.self) { Text($0 == 0 ? "Off" : "\($0) s").tag($0) } }.accentRefresh()
             } footer: { Text("These are the defaults. A book with its own playback settings keeps them. Rewinding a little after a pause helps you pick the story back up.") }
             Section {
-                Toggle("Sync progress with Plex", isOn: $sync)
+                Toggle("Sync progress with \(store.server.kind.name)", isOn: $sync)
                 Picker("Count as finished with", selection: $finishMinutes) {
                     ForEach([1, 2, 3, 5, 10], id: \.self) { Text("\($0) min left").tag($0) }
                 }.accentRefresh()
-            } header: { Text("Progress") } footer: { Text("Syncing keeps your place the same in Plex and on your other devices.") }
+            } header: { Text("Progress") } footer: { Text("Syncing keeps your place the same in \(store.server.kind.name) and on your other devices.") }
         }
         .navigationTitle("Playback").navigationBarTitleDisplayMode(.inline)
     }
 }
 
 struct DownloadSettings: View {
+    @Environment(LibraryStore.self) private var store
     @Environment(Downloads.self) private var downloads
     @AppStorage("downloadQuality") private var downloadQuality = 0
     @AppStorage("cellDownloads") private var cellDownloads = false
@@ -208,14 +211,16 @@ struct DownloadSettings: View {
                 NavigationLink { StorageView() } label: { LabeledContent("Storage", value: used) }
             }
             Section {
-                Picker("Download quality", selection: $downloadQuality) {
-                    Text("Original file").tag(0)
-                    ForEach([128, 96, 64], id: \.self) { Text("Smaller · \($0) kbps").tag($0) }
-                }.accentRefresh()
+                if store.server.canMakeSmallCopies {
+                    Picker("Download quality", selection: $downloadQuality) {
+                        Text("Original file").tag(0)
+                        ForEach([128, 96, 64], id: \.self) { Text("Smaller · \($0) kbps").tag($0) }
+                    }.accentRefresh()
+                }
                 Toggle("Download on mobile data", isOn: $cellDownloads).disabled(lowData)
                 Toggle("Remove after finishing", isOn: $removeFinished)
             } footer: {
-                Text((downloadQuality == 0
+                Text((downloadQuality == 0 || !store.server.canMakeSmallCopies
                       ? "Downloads are an exact copy of the file on your server."
                       : "Your Plex server converts each file to a smaller MP3 while downloading. At \(downloadQuality) kbps, an hour of audio is about \(downloadQuality * 450 / 1000) MB. Applies to new downloads; books already downloaded keep their current version.")
                      + (lowData ? " Low data mode is on, so downloads wait for Wi‑Fi." : ""))
@@ -243,6 +248,7 @@ struct DownloadSettings: View {
 }
 
 struct StreamingSettings: View {
+    @Environment(LibraryStore.self) private var store
     @AppStorage("cellStream") private var cellStream = true
     @AppStorage("cellQuality") private var quality = 0
     @AppStorage("lowData") private var lowData = false
@@ -262,6 +268,7 @@ struct StreamingSettings: View {
                     }.accentRefresh().disabled(lowData)
                 }
             } header: { Text("Mobile data") } footer: {
+                if store.server.kind == .audiobookshelf { Text("Audiobookshelf always streams the original file, so the quality choices don’t apply to it.") }
                 Text(cellStream ? "Wi‑Fi always streams the original file unless low data mode is on." : "Books that aren’t downloaded won’t play on mobile data.")
             }
         }
@@ -308,25 +315,25 @@ struct AppearanceSettings: View {
 }
 
 struct LibrariesSettings: View {
-    @Environment(Plex.self) private var plex
+    @Environment(LibraryStore.self) private var store
     @Environment(Player.self) private var player
     @Environment(Downloads.self) private var downloads
     @State private var adding = false
     var body: some View {
         Form {
             Section {
-                ForEach(plex.sources) { s in
-                    Button { switchLibrary(to: s, plex: plex, player: player, downloads: downloads) } label: {
+                ForEach(store.sources) { s in
+                    Button { switchLibrary(to: s, store: store, player: player, downloads: downloads) } label: {
                         HStack {
                             VStack(alignment: .leading) {
                                 Text(s.libraryTitle).foregroundStyle(.primary)
                                 Text(s.serverName).font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            if s.id == plex.sourceID { Image(systemName: "checkmark") }
+                            if s.id == store.sourceID { Image(systemName: "checkmark") }
                         }
                     }
-                    .swipeActions { if s.id != plex.sourceID { Button("Remove", role: .destructive) { plex.sources.removeAll { $0.id == s.id } } } }
+                    .swipeActions { if s.id != store.sourceID { Button("Remove", role: .destructive) { store.sources.removeAll { $0.id == s.id } } } }
                 }
                 Button("Add a library or server") { adding = true }
             } footer: {
@@ -349,7 +356,7 @@ extension View { func accentRefresh() -> some View { modifier(AccentRefresh()) }
 // listen logs, downloads) is kept apart per server. The first server keeps the original names, so nothing
 // saved before multi-server support moves.
 enum Scope {
-    static var server = name(for: UserDefaults.standard.string(forKey: "server") ?? "")   // "" for the first server
+    static var server = name(for: UserDefaults.standard.string(forKey: "activeServer") ?? UserDefaults.standard.string(forKey: "server") ?? "")   // "" for the first server
     static func name(for serverID: String) -> String {
         guard !serverID.isEmpty else { return "" }
         let first = UserDefaults.standard.string(forKey: "firstServer") ?? {

@@ -45,11 +45,11 @@ struct DownloadBadge: View {
 
 struct DownloadsView: View {
     @Environment(Downloads.self) private var downloads
-    @Environment(Plex.self) private var plex
+    @Environment(LibraryStore.self) private var store
     let list: Bool
     var onlyCollected = false   // from the Collections tab: just books that are in a collection
 
-    private func shown(_ b: Item) -> Bool { !onlyCollected || plex.collected.contains(b.id) }
+    private func shown(_ b: Item) -> Bool { !onlyCollected || store.collected.contains(b.id) }
 
     var body: some View {
         let books = downloads.saved.values.map(\.book).filter(shown).sorted(by: byTitle)
@@ -103,7 +103,7 @@ struct DownloadsView: View {
                 Text("Failed").font(.caption.bold()).foregroundStyle(.red)
                 Text(f.message).font(.caption).foregroundStyle(.secondary)
                 HStack {
-                    Button("Retry") { downloads.start(f.book, tracks: f.tracks, plex: plex) }
+                    Button("Retry") { downloads.start(f.book, tracks: f.tracks, server: store.server) }
                     Spacer()
                     Button("Dismiss", role: .destructive) { downloads.remove(f.book.id) }
                 }
@@ -121,7 +121,7 @@ struct DownloadsView: View {
     }
 }
 
-extension Plex {
+extension LibraryStore {
     func all(_ downloads: Downloads) -> [Item] { known.isEmpty ? downloads.saved.values.map(\.book) : Array(known.values) }
     func matches(_ b: Item, _ search: String) -> Bool {
         let text = "\(b.title) \(b.author) \(b.place ?? "") \(b.summary ?? "") \(searchText[b.id] ?? "")"
@@ -247,7 +247,7 @@ struct TileGrid<Element: Identifiable, Tile: View>: View where Element.ID == Str
 }
 
 struct HomeView: View {
-    @Environment(Plex.self) private var plex
+    @Environment(LibraryStore.self) private var store
     @Environment(Player.self) private var player
     @Environment(Downloads.self) private var downloads
     @AppStorage("homeHidden") private var hidden = ""
@@ -258,12 +258,12 @@ struct HomeView: View {
     private let names = ["Continue listening", "Recently added", "Recently released", "Finished"]
 
     private func books(_ section: String) -> [Item] {
-        let all = plex.all(downloads)
+        let all = store.all(downloads)
         switch section {
         case "Continue listening":
             return player.marks.values.sorted { $0.date > $1.date }
                 .filter { !player.finished($0.book) }
-                .compactMap { plex.known[$0.book.id] ?? (plex.known.isEmpty || $0.book.folder != nil ? $0.book : nil) }
+                .compactMap { store.known[$0.book.id] ?? (store.known.isEmpty || $0.book.folder != nil ? $0.book : nil) }
                 .filter { !offline || downloads.saved[$0.id] != nil }
         case "Recently added": return Array(all.sorted { ($0.addedAt ?? 0) > ($1.addedAt ?? 0) }.prefix(20))
         case "Recently released": return Array(all.sorted { ($0.originallyAvailableAt ?? "") > ($1.originallyAvailableAt ?? "") }.prefix(20))
@@ -276,7 +276,7 @@ struct HomeView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     if !search.isEmpty {
-                        BookGrid(books: plex.all(downloads).filter { plex.matches($0, search) }.sorted(by: byTitle))
+                        BookGrid(books: store.all(downloads).filter { store.matches($0, search) }.sorted(by: byTitle))
                     } else {
                         ForEach(names.filter { !hidden.contains($0) }, id: \.self) { name in
                             let list = books(name)
@@ -298,7 +298,7 @@ struct HomeView: View {
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search books")
             .refreshable { await reload() }
             .toolbar {
-                if plex.sources.count > 1 {
+                if store.sources.count > 1 {
                     ToolbarItem(placement: .topBarLeading) {
                         Menu { SourceMenu() } label: { Image(systemName: "books.vertical.circle") }.accessibilityLabel("Switch library")
                     }
@@ -318,13 +318,11 @@ struct HomeView: View {
 }
 
 struct LibraryTab: View {
-    @Environment(Plex.self) private var plex
+    @Environment(LibraryStore.self) private var store
     @Environment(Player.self) private var player
     @Environment(Downloads.self) private var downloads
     @AppStorage("sort") private var sort = "Title"
-    @AppStorage("filter") private var filter = "All"
-    @AppStorage("progressFilter") private var progress = "All"
-    @AppStorage("matchFilter") private var match = "All"
+    private var filters = LibraryFilters()
     @AppStorage("libraryLayout") private var layout = "grid"
     @AppStorage("offline") private var offline = false
     @State private var search = ""
@@ -333,45 +331,23 @@ struct LibraryTab: View {
     let reload: () async -> Void
 
     private var shown: [Item] {
-        plex.all(downloads).filter { b in
-            if !search.isEmpty && !plex.matches(b, search) { return false }
-            switch progress {
-            case "In progress": if !(player.marks[b.id] != nil && !player.finished(b)) { return false }
-            case "Not started": if !(player.marks[b.id] == nil && (b.viewedLeafCount ?? 0) == 0 && !player.finished(b)) { return false }
-            case "Unfinished": if player.finished(b) { return false }
-            case "Finished": if !player.finished(b) { return false }
-            default: break
-            }
-            switch filter {
-            case "Downloaded": if downloads.saved[b.id] == nil { return false }
-            case "Not in a collection": if plex.collected.contains(b.id) { return false }
-            default: break
-            }
-            // Matching is only offered to the server's owner, since only they can fix it.
-            if plex.isOwner {
-                switch match {
-                case "Matched": if !b.isMatched { return false }
-                case "Unmatched": if b.isMatched { return false }
-                default: break
-                }
-            }
-            return true
-        }.sorted {
-            switch sort {
-            case "Author": return ($0.author, $0.title) < ($1.author, $1.title)
-            case "Recently added": return ($0.addedAt ?? 0) > ($1.addedAt ?? 0)
-            case "Release date": return ($0.originallyAvailableAt ?? "") > ($1.originallyAvailableAt ?? "")
-            case "Rating": return ($0.userRating ?? $0.rating ?? 0) > ($1.userRating ?? $1.rating ?? 0)
-            default: return byTitle($0, $1)
-            }
-        }
+        ordered(store.all(downloads).filter { b in
+            (search.isEmpty || store.matches(b, search)) && filters.includes(b, store: store, player: player, downloads: downloads)
+        }, by: sort)
     }
+    // Sorting by author shows the authors themselves, each leading to their books.
+    private var byAuthor: Bool { sort == "Author" }
+    // Passed in explicitly so `init` stays usable from other files.
+    init(reload: @escaping () async -> Void) { self.reload = reload }
 
     var body: some View {
         NavigationStack {
             let list = shown
+            let authors = byAuthor ? Author.group(list) : []
             Group {
-                if layout == "list" {
+                if byAuthor {
+                    AuthorList(authors: authors, grid: layout != "list", jump: jump)
+                } else if layout == "list" {
                     BookList(books: list, jump: jump).contentMargins(.trailing, 22, for: .scrollContent)
                 } else {
                     ScrollView { BookGrid(books: list, jump: jump).padding().padding(.trailing, 14) }
@@ -385,39 +361,34 @@ struct LibraryTab: View {
             }
             .overlay(alignment: .trailing) {
                 if sort == "Title" || sort == "Author" {
-                    Scrubber(pick: { l in letter = l; jump = target(l, list) }, end: { letter = nil; jump = nil })
+                    Scrubber(pick: { l in letter = l; jump = target(l, list, authors) }, end: { letter = nil; jump = nil })
                 }
             }
             .overlay { ScrubLetter(letter: letter) }
             .animation(.easeOut(duration: 0.15), value: letter)
             .onAppear {
                 // Progress used to be part of "Show"; move a saved choice over.
-                if ["In progress", "Not started", "Unfinished", "Finished"].contains(filter) { progress = filter; filter = "All" }
+                if ["In progress", "Not started", "Unfinished", "Finished"].contains(filters.show) { filters.progress = filters.show; filters.show = "All" }
             }
             .safeAreaInset(edge: .top, spacing: 0) { OfflineBanner() }
-            .navigationTitle(plex.sources.count > 1 ? plex.current?.libraryTitle ?? "Library" : "Library")
+            .navigationTitle(store.sources.count > 1 ? store.current?.libraryTitle ?? "Library" : "Library")
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search books")
             .navigationDestination(for: Item.self) { BookView(book: $0) }
+            .navigationDestination(for: AuthorRoute.self) { AuthorView(name: $0.name) }
             .refreshable { await reload() }
             .toolbar {
                 NavigationLink { DownloadsView(list: false) } label: { DownloadBadge() }
                 Menu {
-                    if plex.sources.count > 1 { Menu("Switch library", systemImage: "books.vertical.circle") { SourceMenu() } }
+                    if store.sources.count > 1 { Menu("Switch library", systemImage: "books.vertical.circle") { SourceMenu() } }
                     LayoutPicker(layout: $layout)
                     Picker("Sort by", selection: $sort) { ForEach(["Title", "Author", "Recently added", "Release date", "Rating"], id: \.self) { Text($0) } }
-                    // Each group narrows the list on its own, so they combine: finished books that are downloaded, and so on.
-                    Picker("Progress", selection: $progress) { ForEach(["All", "In progress", "Not started", "Unfinished", "Finished"], id: \.self) { Text($0) } }
-                    Picker("Show", selection: $filter) { ForEach(["All", "Downloaded", "Not in a collection"], id: \.self) { Text($0) } }
-                    if plex.isOwner {
-                        Picker("Match", selection: $match) { ForEach(["All", "Matched", "Unmatched"], id: \.self) { Text($0) } }
-                    }
-                } label: { Image(systemName: filtered ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle") }
+                    FilterPickers()
+                } label: { Image(systemName: filters.active(store) ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle") }
             }
         }
     }
-    private var filtered: Bool { progress != "All" || filter != "All" || (plex.isOwner && match != "All") }
-    private func target(_ letter: String, _ list: [Item]) -> String? {
-        jumpTarget(letter, list) { sort == "Author" ? $0.author : $0.title }
+    private func target(_ letter: String, _ list: [Item], _ authors: [Author]) -> String? {
+        byAuthor ? jumpTarget(letter, authors) { $0.name } : jumpTarget(letter, list) { $0.title }
     }
 }
 

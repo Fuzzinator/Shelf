@@ -12,37 +12,40 @@ extension Player {
         persist()
     }
 
-    // Takes Plex's position when it is newer than the phone's. Returns true if the phone's is newer.
-    @discardableResult func adopt(_ book: Item, tracks: [Item]) -> Bool {
-        if self.book?.id == book.id && playing { return false }
+    // Takes the server's position when it is newer than the phone's. Returns true if the phone's is newer.
+    @discardableResult func adopt(_ book: Item, tracks: [Item], server: any BookServer) async -> Bool {
+        var busy: Bool { self.book?.id == book.id && playing }
+        if busy { return false }
+        let remote: RemotePosition?
+        // A failed request says nothing about which side is newer, so nothing is sent or taken.
+        do { remote = try await server.position(of: book, in: tracks) } catch { return false }
+        if busy { return false }   // started while we were asking
         let mark = marks[book.id]
-        let latest = tracks.indices.filter { tracks[$0].lastViewedAt != nil }
-            .max { tracks[$0].lastViewedAt! < tracks[$1].lastViewedAt! }
-        guard let i = latest, let stamp = tracks[i].lastViewedAt else { return mark != nil }
+        guard let remote else { return mark != nil }
         let hidden = Prefs.d.dictionary(forKey: Scope.key("hidden"))?[book.id] as? Double ?? 0
-        if Double(stamp) < hidden + 120 { return mark != nil }
-        let date = Date(timeIntervalSince1970: Double(stamp))
+        if remote.date.timeIntervalSince1970 < hidden + 120 { return mark != nil }
         // A minute of slack covers clock differences and the app's own reports.
-        if let mark, date < mark.date.addingTimeInterval(60) { return mark.date > date.addingTimeInterval(60) }
+        if let mark, remote.date < mark.date.addingTimeInterval(60) { return mark.date > remote.date.addingTimeInterval(60) }
+        guard let place = remote.place else { return false }
 
-        var index = i
-        var seconds = Double(tracks[i].viewOffset ?? 0) / 1000
-        if seconds == 0 {
-            guard (tracks[i].viewCount ?? 0) > 0 else { return false }
-            index += 1   // that part was finished
+        let finished = place.track >= tracks.count
+        // Keep where the phone was in the listening log, so you can get back.
+        if let mark, mark.track != place.track || abs(mark.seconds - place.seconds) > 60 {
+            record(Spot(track: mark.track, seconds: mark.seconds, date: Date()), for: book.id)
         }
-        if index >= tracks.count { marks[book.id] = nil }
+        if self.book?.id == book.id {
+            if finished { unload() } else { move(to: place.track, at: place.seconds) }
+        }
+        if finished { marks[book.id] = nil }
         else {
-            let total = tracks.reduce(0) { $0 + ($1.duration ?? 0) }
-            let done = tracks.prefix(index).reduce(Int(seconds * 1000)) { $0 + ($1.duration ?? 0) }
-            marks[book.id] = Bookmark(book: book, track: index, seconds: seconds,
-                                      progress: total > 0 ? min(Double(done) / Double(total), 1) : 0, date: date)
+            let at = PlaybackUpdate(book: book, tracks: tracks, index: place.track, seconds: place.seconds)
+            marks[book.id] = Bookmark(book: book, track: place.track, seconds: place.seconds,
+                                      progress: at.bookDuration > 0 ? min(at.bookSeconds / at.bookDuration, 1) : 0, date: remote.date)
         }
         persist()
         return false
     }
 
-    // Brings in recent listening from other devices and sends up anything heard offline.
     func dismiss(_ id: String) {
         if book?.id == id { stop() }
         marks[id] = nil; persist()
@@ -51,19 +54,37 @@ extension Player {
         Prefs.d.set(hidden, forKey: Scope.key("hidden"))
     }
 
+    // Asks the server where you are before playing, but never keeps you waiting longer than `seconds`.
+    func catchUp(_ book: Item, store: LibraryStore, wait seconds: Double) async {
+        pausedAt = nil
+        guard Prefs.d.bool(forKey: "syncProgress"), !Mode.offline, Net.shared.online else { return }
+        let server = store.server
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            var waiting: CheckedContinuation<Void, Never>? = done
+            func finish() { waiting?.resume(); waiting = nil }
+            Task { @MainActor in
+                if let fresh = try? await server.tracks(book) { await adopt(book, tracks: fresh, server: server) }
+                finish()
+            }
+            Task { @MainActor in try? await Task.sleep(for: .seconds(seconds)); finish() }
+        }
+    }
+
+    // Brings in recent listening from other devices and sends up anything heard offline.
     // Coming back to the app syncs at most every 10 minutes; each sync downloads recent listening for many books.
-    func sync(_ plex: Plex, books: [Item], force: Bool) async {
+    func sync(_ store: LibraryStore, books: [Item], force: Bool) async {
         guard Prefs.d.bool(forKey: "syncProgress"), !Mode.offline, !books.isEmpty else { return }
         let last = Prefs.d.double(forKey: Scope.key("lastSync"))
         if !force && Date().timeIntervalSince1970 - last < 600 { return }
         Prefs.d.set(Date().timeIntervalSince1970, forKey: Scope.key("lastSync"))
-        let recent = (try? await plex.recentlyPlayed()) ?? []
+        let server = store.server
+        let recent = (try? await server.recentlyPlayed()) ?? []
         let local = marks.values.filter { $0.book.folder == nil }.map(\.book.id)
         for id in Set(recent).union(local) {
             guard let book = books.first(where: { $0.id == id }),
-                  let tracks = try? await plex.tracks(book) else { continue }
-            if adopt(book, tracks: tracks), let mark = marks[id], tracks.indices.contains(mark.track) {
-                plex.report(tracks[mark.track], state: "stopped", seconds: mark.seconds)
+                  let tracks = try? await server.tracks(book) else { continue }
+            if await adopt(book, tracks: tracks, server: server), let mark = marks[id], tracks.indices.contains(mark.track) {
+                server.report(PlaybackUpdate(book: book, tracks: tracks, index: mark.track, seconds: mark.seconds, state: .stopped))
             }
         }
     }

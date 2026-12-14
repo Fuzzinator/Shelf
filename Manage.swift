@@ -4,7 +4,7 @@ struct Doomed: Identifiable { let id = UUID(); let name: String; let load: () as
 
 // Lists exactly which files will go before anything is deleted.
 struct DeleteSheet: View {
-    @Environment(Plex.self) private var plex
+    @Environment(LibraryStore.self) private var store
     @Environment(Player.self) private var player
     @Environment(Downloads.self) private var downloads
     @Environment(\.dismiss) private var dismiss
@@ -43,11 +43,11 @@ struct DeleteSheet: View {
         Task {
             var gone = 0
             do {
-                for f in files { try await plex.delete(f.id); gone += 1 }
-                plex.revision += 1; dismiss()
+                for f in files { try await store.server.delete(f.id); gone += 1 }
+                store.revision += 1; dismiss()
             } catch {
                 status = "Deleted \(gone) of \(files.count). \(error.localizedDescription) Check that Allow media deletion is on in your server’s Library settings."
-                files.removeFirst(gone); busy = false; plex.revision += 1
+                files.removeFirst(gone); busy = false; store.revision += 1
             }
         }
     }
@@ -55,7 +55,7 @@ struct DeleteSheet: View {
 
 // Walks through books one at a time; nothing is saved without a tap.
 struct FixAllView: View {
-    @Environment(Plex.self) private var plex
+    @Environment(LibraryStore.self) private var store
     @State private var tab = "review"
     @State private var everything = false
     @State private var queue: [Item] = []
@@ -65,7 +65,7 @@ struct FixAllView: View {
     @State private var details: Item?
     @State private var before = 0
     // Books skipped, so they aren't suggested again. Kept per server, in Plex's state so it survives leaving this page.
-    private var skipped: [String] { plex.skippedMatches }
+    private var skipped: [String] { store.skippedMatches }
     @State private var selected: Set<String> = []
     // Skipped books being worked through one at a time, and which one is open.
     private enum Step: Identifiable {
@@ -77,7 +77,7 @@ struct FixAllView: View {
     @State private var line: [Step] = []
     @State private var openedRevision = 0
 
-    private var skippedBooks: [Item] { skipped.compactMap { plex.known[$0] }.sorted { $0.title < $1.title } }
+    private var skippedBooks: [Item] { skipped.compactMap { store.known[$0] }.sorted { $0.title < $1.title } }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -89,7 +89,7 @@ struct FixAllView: View {
             if tab == "review" { review } else { skippedList }
         }
         .navigationTitle("Fix matches")
-        .sheet(item: $manual, onDismiss: { if plex.revision != before && !queue.isEmpty { queue.removeFirst() } }) { MatchSheet(book: $0) }
+        .sheet(item: $manual, onDismiss: { if store.revision != before && !queue.isEmpty { queue.removeFirst() } }) { MatchSheet(book: $0) }
         .sheet(item: $details) { BookInfoView(book: $0) }
         .sheet(item: $step, onDismiss: stepClosed) { s in
             switch s {
@@ -97,8 +97,8 @@ struct FixAllView: View {
             case .edit(let b): NavigationStack { EditBook(book: b) }
             }
         }
-        .task(id: "\(everything)-\(plex.known.count)-\(skipped.count)") {   // again once the library has loaded
-            queue = plex.known.values.filter { !skipped.contains($0.id) && (everything || !$0.isMatched) }
+        .task(id: "\(everything)-\(store.known.count)-\(skipped.count)") {   // again once the library has loaded
+            queue = store.known.values.filter { !skipped.contains($0.id) && (everything || !$0.isMatched) }
                 .sorted { $0.title < $1.title }
         }
         .task(id: queue.first?.id) {
@@ -107,7 +107,7 @@ struct FixAllView: View {
             status = "Searching…"
             // Wait for the file names: without them the search goes by the title alone, which can be wrong.
             var found: [Item]?
-            for _ in 0..<3 where found == nil { found = try? await plex.tracks(book) }
+            for _ in 0..<3 where found == nil { found = try? await store.server.tracks(book) }
             let name = searchName(found ?? [])
             var results: [AudibleBook] = []
             for source in ["Audible", "Apple Books", "Open Library"] where results.isEmpty {
@@ -136,7 +136,7 @@ struct FixAllView: View {
                         Button("Save this match") { save(s, book) }
                     }
                     if let status { Text(status).foregroundStyle(.secondary) }
-                    Button("Search myself") { before = plex.revision; manual = book }
+                    Button("Search myself") { before = store.revision; manual = book }
                     // Skipped books stay out of the review until you bring them back from the Skipped tab.
                     Button("Skip") { skip(book) }
                 }
@@ -183,12 +183,12 @@ struct FixAllView: View {
     private var selectedBooks: [Item] { skippedBooks.filter { selected.contains($0.id) } }
 
     private func skip(_ book: Item) {
-        if !skipped.contains(book.id) { plex.setSkipped(skipped + [book.id]) }
+        if !skipped.contains(book.id) { store.setSkipped(skipped + [book.id]) }
         queue.removeAll { $0.id == book.id }
     }
     // Puts books back in the review.
     private func unskip(_ ids: [String]) {
-        plex.setSkipped(skipped.filter { !ids.contains($0) })
+        store.setSkipped(skipped.filter { !ids.contains($0) })
         selected.subtract(ids)
     }
 
@@ -196,16 +196,16 @@ struct FixAllView: View {
     private func work(_ steps: [Step]) {
         guard let first = steps.first else { return }
         line = Array(steps.dropFirst())
-        openedRevision = plex.revision
+        openedRevision = store.revision
         lastOpened = first.book.id
         step = first
     }
     private func stepClosed() {
         // A book that was matched or edited has its details now, so it leaves the skipped group.
-        if plex.revision != openedRevision, let done = lastOpened { unskip([done]) }
+        if store.revision != openedRevision, let done = lastOpened { unskip([done]) }
         guard !line.isEmpty else { return }
         let next = line.removeFirst()
-        openedRevision = plex.revision
+        openedRevision = store.revision
         // A moment, so the first sheet is gone before the next one opens.
         Task { try? await Task.sleep(for: .milliseconds(400)); lastOpened = next.book.id; step = next }
     }
@@ -215,9 +215,9 @@ struct FixAllView: View {
         status = "Saving…"
         Task {
             do {
-                if let problem = try await plex.save(s, to: book.id) { status = problem }
+                if let problem = try await store.server.save(s, to: book.id) { status = problem }
                 else { queue.removeFirst() }
-                plex.revision += 1
+                store.revision += 1
             } catch { status = error.localizedDescription }
         }
     }

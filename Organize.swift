@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct CollectionSheet: View {
-    @Environment(Plex.self) private var plex
+    @Environment(LibraryStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let ids: [String]
     let suggested: String
@@ -14,12 +14,12 @@ struct CollectionSheet: View {
             Form {
                 Section("New collection") {
                     TextField("Name", text: $name)
-                    Button("Create and add") { save { try await plex.createCollection(name, books: ids) } }
+                    Button("Create and add") { save { try await store.server.createCollection(name, books: ids) } }
                         .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
                 Section("Add to existing") {
                     ForEach(existing) { c in
-                        Button(c.title) { save { try await plex.add(ids, toCollection: c.ratingKey ?? "") } }
+                        Button(c.title) { save { try await store.server.add(ids, toCollection: c.ratingKey ?? "") } }
                     }
                 }
                 if let error { Text(error).foregroundStyle(.red) }
@@ -27,12 +27,12 @@ struct CollectionSheet: View {
             .navigationTitle("\(ids.count) book\(ids.count == 1 ? "" : "s")")
             .onAppear { if name.isEmpty { name = suggested } }
             .toolbar { Button("Cancel") { dismiss() } }
-            .task { existing = (try? await plex.browse("/library/sections/\(plex.library ?? "")/collections")) ?? [] }
+            .task { existing = (try? await store.server.browse(store.server.collectionsPath)) ?? [] }
         }
     }
     private func save(_ work: @escaping () async throws -> Void) {
         Task {
-            do { try await work(); plex.revision += 1; dismiss() }
+            do { try await work(); store.revision += 1; dismiss() }
             catch { self.error = "Couldn’t save. \(error.localizedDescription)" }
         }
     }

@@ -4,31 +4,33 @@ import SwiftUI
 // What Siri and the Shortcuts app can do with Shelf. The app's three main objects live here, so an action run
 // while Shelf isn't open (Siri starts it in the background) uses the very same ones the app does when it opens.
 @MainActor enum Services {
-    static let plex = Plex()
+    static let store = LibraryStore()
     static let player = Player()
     static let downloads = Downloads()
 
     static func book(_ id: String) -> Item? {
-        plex.known[id] ?? downloads.saved[id]?.book ?? player.marks[id]?.book
-            ?? Catalog.load(source: plex.sourceID).first { $0.id == id }
+        store.known[id] ?? downloads.saved[id]?.book ?? player.marks[id]?.book
+            ?? Catalog.load(source: store.sourceID).first { $0.id == id }
                 .map { Item(ratingKey: $0.id, title: $0.title, parentTitle: $0.author, thumb: $0.thumb) }
     }
     // Starts a book where you left off. A downloaded one plays from the phone; others need the server.
     static func start(_ book: Item) async throws {
-        guard plex.base != nil, plex.library != nil else { throw ShelfError.signedOut }
+        guard store.server.isReady else { throw ShelfError.signedOut }
         let tracks: [Item]
         if let local = downloads.saved[book.id]?.tracks { tracks = local }
         else if Mode.offline { throw ShelfError.offline }
         else {
-            do { tracks = try await plex.tracks(book) } catch { throw ShelfError.unreachable }
+            do { tracks = try await store.server.tracks(book) } catch { throw ShelfError.unreachable }
         }
-        player.play(book, tracks: tracks, plex: plex)
+        // Listening done elsewhere counts, even though no screen has asked the server about it yet.
+        await player.catchUp(book, store: store, wait: 6)
+        player.play(book, tracks: tracks, store: store)
     }
     // Every book Siri can offer: ones you've listened to first, then the rest A–Z.
     static func entities() -> [BookEntity] {
         var books: [String: Item] = [:]
-        for e in Catalog.load(source: plex.sourceID) { books[e.id] = Item(ratingKey: e.id, title: e.title, parentTitle: e.author, thumb: e.thumb) }
-        for b in plex.known.values { books[b.id] = b }
+        for e in Catalog.load(source: store.sourceID) { books[e.id] = Item(ratingKey: e.id, title: e.title, parentTitle: e.author, thumb: e.thumb) }
+        for b in store.known.values { books[b.id] = b }
         for s in downloads.saved.values { books[s.book.id] = books[s.book.id] ?? s.book }
         let recent = player.marks.values.sorted { $0.date > $1.date }.map(\.book.id).filter { books[$0] != nil }
         let rest = books.keys.filter { !recent.contains($0) }
@@ -57,9 +59,9 @@ enum ShelfError: Error, CustomLocalizedStringResourceConvertible {
     case signedOut, offline, unreachable, nothingToResume, notFound
     var localizedStringResource: LocalizedStringResource {
         switch self {
-        case .signedOut: return "Open Shelf and sign in to Plex first."
+        case .signedOut: return "Open Shelf and sign in to your server first."
         case .offline: return "Offline mode is on, and that book isn’t downloaded."
-        case .unreachable: return "Shelf can’t reach your Plex server right now."
+        case .unreachable: return "Shelf can’t reach your server right now."
         case .nothingToResume: return "There’s no book to resume yet. Start one in Shelf first."
         case .notFound: return "Shelf couldn’t find that book."
         }
@@ -88,13 +90,17 @@ struct BookQuery: EntityStringQuery {
 }
 
 // Starting a book opens Shelf, since iOS only lets an app begin playing from the foreground.
-struct ResumeBookIntent: AppIntent {
+struct ResumeBookIntent: AudioPlaybackIntent {
     static let title: LocalizedStringResource = "Resume Listening"
     static let description = IntentDescription("Continues the book you were listening to.")
     static let openAppWhenRun = true
     @MainActor func perform() async throws -> some IntentResult & ProvidesDialog {
         let player = Services.player
-        if let book = player.book { player.resume(); return .result(dialog: "Resuming \(book.title).") }
+        if let book = player.book {
+            if !player.playing { await player.catchUp(book, store: Services.store, wait: 6) }
+            // Still loaded unless it turned out to be finished on another device.
+            if player.book != nil { player.resume(); return .result(dialog: "Resuming \(book.title).") }
+        }
         guard let mark = player.marks.values.sorted(by: { $0.date > $1.date }).first(where: { !player.finished($0.book) }) else {
             throw ShelfError.nothingToResume
         }
@@ -104,7 +110,7 @@ struct ResumeBookIntent: AppIntent {
     }
 }
 
-struct PlayBookIntent: AppIntent {
+struct PlayBookIntent: AudioPlaybackIntent {
     static let title: LocalizedStringResource = "Play a Book"
     static let description = IntentDescription("Plays a book from where you left off.")
     static let openAppWhenRun = true

@@ -1,24 +1,11 @@
 import SwiftUI
 
-// One row of a collection or folder listing. Folders have no ratingKey.
-struct Node: Decodable, Identifiable {
-    let key, title: String
-    var ratingKey, type, parentTitle, parentRatingKey, thumb: String?
-    var duration, childCount: Int?
-    var Media: [Item.Medium]?
-    var id: String { key }
-    var item: Item? {
-        ratingKey.map { Item(ratingKey: $0, title: title, parentTitle: parentTitle, thumb: thumb, duration: duration, Media: Media) }
-    }
-    var fileName: String { Media?.first?.Part.first?.file.map { ($0 as NSString).lastPathComponent } ?? title }
-}
-
 // Where a folder or collection leads. The links between books, collections and folders are value-based, with
 // their destinations registered once at the root of each tab, rather than each link carrying its own screen.
 struct BrowseRoute: Hashable { let title, path: String }
 
 struct BrowseView: View {
-    @Environment(Plex.self) private var plex
+    @Environment(LibraryStore.self) private var store
     @Environment(Player.self) private var player
     let title, path: String
     @State private var nodes: [Node] = []
@@ -39,7 +26,7 @@ struct BrowseView: View {
     @AppStorage("collectionsLayout") private var layout = "grid"
     @AppStorage("coverSize") private var coverSize = 150.0
     private var collectionID: String? {
-        path.hasPrefix("/library/collections/") ? path.split(separator: "/").dropFirst(2).first.map(String.init) : nil
+        store.server.collectionID(in: path)
     }
 
     private var shownNodes: [Node] {
@@ -72,11 +59,11 @@ struct BrowseView: View {
         }
         .alert("Rename collection", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { c in
             TextField("Name", text: $newName)
-            Button("Save") { change { try await plex.renameCollection(c.ratingKey ?? "", to: newName) } }
+            Button("Save") { change { try await store.server.renameCollection(c.ratingKey ?? "", to: newName) } }
             Button("Cancel", role: .cancel) {}
         }
         .alert("Delete this collection?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { id in
-            Button("Delete", role: .destructive) { change { try await plex.deleteCollection(id) } }
+            Button("Delete", role: .destructive) { change { try await store.server.deleteCollection(id) } }
             Button("Cancel", role: .cancel) {}
         } message: { _ in Text("Are you sure? This cannot be undone. Your books and files are not deleted.") }
         .sheet(item: $coverFor) { c in
@@ -90,8 +77,8 @@ struct BrowseView: View {
         .sheet(item: $pick) { CollectionSheet(ids: $0.ids, suggested: $0.name) }
         .sheet(item: $matching) { MatchSheet(book: $0) }
         .sheet(item: $inspecting) { InfoView(track: $0) }
-        .task(id: "\(plex.revision)-\(retry)") {
-            do { nodes = try await plex.browse(path); status = nodes.isEmpty ? "Nothing here yet." : nil }
+        .task(id: "\(store.revision)-\(retry)") {
+            do { nodes = try await store.server.browse(path); status = nodes.isEmpty ? "Nothing here yet." : nil }
             catch { status = error is OfflineError ? "Offline mode is on. Turn it off in Settings to browse." : "Couldn’t load this." }
         }
     }
@@ -113,7 +100,7 @@ struct BrowseView: View {
         }
     }
     @ViewBuilder private func tile(_ n: Node) -> some View {
-        if n.type == "album", let book = n.ratingKey.flatMap({ plex.known[$0] }) ?? n.item {
+        if n.type == "album", let book = n.ratingKey.flatMap({ store.known[$0] }) ?? n.item {
             BookTile(book: book, collection: collectionID)
         } else {
             NavigationLink(value: BrowseRoute(title: n.title, path: n.key)) {
@@ -130,14 +117,14 @@ struct BrowseView: View {
     }
     @ViewBuilder private func menu(_ n: Node) -> some View {
         if n.type == "collection" { Button("Play collection", systemImage: "play.fill") { playCollection(n) } }
-        if plex.isOwner, n.type == "collection", let id = n.ratingKey {
+        if store.isOwner, n.type == "collection", let id = n.ratingKey {
             Button("Rename", systemImage: "pencil") { newName = n.title; renaming = n }
-            Button("Change cover", systemImage: "photo") { coverFor = n }
+            if store.server.hasCollectionCovers { Button("Change cover", systemImage: "photo") { coverFor = n } }
             Button("Delete collection", systemImage: "trash", role: .destructive) { deleting = id }
         }
         if n.ratingKey == nil {
             Button("Create collection from folder", systemImage: "square.stack.badge.plus") { gather(n) }
-            if plex.isOwner {
+            if store.isOwner {
                 Button("Delete folder contents", systemImage: "trash", role: .destructive) { doomed = Doomed(name: n.title) { try await files(in: n.key) } }
             }
         }
@@ -148,7 +135,7 @@ struct BrowseView: View {
             List {
                 if status != nil { statusRow }
                 ForEach(shownNodes) { n in
-                    if n.type == "album", let book = n.ratingKey.flatMap({ plex.known[$0] }) ?? n.item {
+                    if n.type == "album", let book = n.ratingKey.flatMap({ store.known[$0] }) ?? n.item {
                         NavigationLink(value: book) { row(book, book.title, n.parentTitle) }
                             .modifier(BookActions(book: book, collection: collectionID))
                     } else if n.type == "track" {
@@ -157,18 +144,18 @@ struct BrowseView: View {
                             Button { inspecting = n.item } label: { Image(systemName: "info.circle") }.accessibilityLabel("File info")
                         }.buttonStyle(.borderless)
                         .swipeActions {
-                            if plex.isOwner, let file = n.item {
+                            if store.isOwner, let file = n.item {
                                 Button("Delete") { doomed = Doomed(name: n.fileName) { [file] } }.tint(.red)
                                 if let id = n.parentRatingKey { Button("Collect") { pick = Pick(ids: [id], name: "") } }
                             }
                         }
                         .contextMenu {
-                            if plex.isOwner, let file = n.item {
+                            if store.isOwner, let file = n.item {
                                 Button("Delete file", systemImage: "trash", role: .destructive) { doomed = Doomed(name: n.fileName) { [file] } }
                             }
                             if let id = n.parentRatingKey {
                                 Button("Add book to collection", systemImage: "square.stack") { pick = Pick(ids: [id], name: "") }
-                                if let book = plex.known[id] {
+                                if let book = store.known[id] {
                                     Button("Find Match", systemImage: "magnifyingglass") { matching = book }
                                 }
                             }
@@ -179,7 +166,7 @@ struct BrowseView: View {
                             else { Label(n.title, systemImage: "folder") }
                         }
                         .swipeActions {
-                            if plex.isOwner, n.ratingKey == nil {
+                            if store.isOwner, n.ratingKey == nil {
                                 Button("Delete") { doomed = Doomed(name: n.title) { try await files(in: n.key) } }.tint(.red)
                                 Button("Collect") { gather(n) }
                             }
@@ -205,7 +192,7 @@ struct BrowseView: View {
     // Every audio file in a folder and its subfolders. Fails rather than returning a partial list.
     private func files(in key: String) async throws -> [Item] {
         var found: [Item] = []
-        for n in try await plex.browse(key) {
+        for n in try await store.server.browse(key) {
             if n.type == "track" { if let item = n.item { found.append(item) } }
             else if n.ratingKey == nil { found += try await files(in: n.key) }
         }
@@ -219,7 +206,7 @@ struct BrowseView: View {
                 var visited = 0
                 while !queue.isEmpty && visited < 200 {
                     visited += 1
-                    for n in try await plex.browse(queue.removeFirst()) {
+                    for n in try await store.server.browse(queue.removeFirst()) {
                         if let id = n.parentRatingKey, n.type == "track" { if !ids.contains(id) { ids.append(id) } }
                         else if n.ratingKey == nil { queue.append(n.key) }
                     }
@@ -231,7 +218,7 @@ struct BrowseView: View {
     }
     private func change(_ work: @escaping () async throws -> Void) {
         Task {
-            do { try await work(); plex.revision += 1 }
+            do { try await work(); store.revision += 1 }
             catch { player.notice = "Couldn’t change the collection. \(error.localizedDescription)" }
         }
     }
@@ -239,11 +226,11 @@ struct BrowseView: View {
     private func playCollection(_ c: Node) {
         Task {
             do {
-                let books = try await plex.browse(c.key).filter { $0.type == "album" }
-                    .compactMap { n in n.ratingKey.flatMap { plex.known[$0] } ?? n.item }
+                let books = try await store.server.browse(c.key).filter { $0.type == "album" }
+                    .compactMap { n in n.ratingKey.flatMap { store.known[$0] } ?? n.item }
                 guard !books.isEmpty else { player.notice = "No books in this collection."; return }
                 let start = books.firstIndex { player.marks[$0.id] != nil } ?? 0
-                player.play(books[start], tracks: try await plex.tracks(books[start]), plex: plex)
+                player.play(books[start], tracks: try await store.server.tracks(books[start]), store: store)
                 player.queue = Array(books.dropFirst(start + 1))
             } catch { player.notice = "Couldn’t play that collection." }
         }
@@ -253,6 +240,6 @@ struct BrowseView: View {
         let tracks = nodes.filter { $0.type == "track" }.compactMap(\.item)
         let id = "folder" + String(path.map { $0.isLetter || $0.isNumber ? $0 : "-" })
         let book = Item(ratingKey: id, title: title, parentTitle: node.parentTitle, thumb: node.thumb, folder: path)
-        player.play(book, tracks: tracks, plex: plex, at: tracks.firstIndex { $0.id == node.ratingKey })
+        player.play(book, tracks: tracks, store: store, at: tracks.firstIndex { $0.id == node.ratingKey })
     }
 }

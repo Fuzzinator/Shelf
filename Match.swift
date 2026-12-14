@@ -29,7 +29,7 @@ struct AudibleBook: Decodable, Identifiable {
 }
 
 struct MatchSection: View {
-    @Environment(Plex.self) private var plex
+    @Environment(LibraryStore.self) private var store
     let bookID: String
     let fileName: String
     @State private var book: Item?
@@ -40,10 +40,12 @@ struct MatchSection: View {
             if let book {
                 Text(book.title)
                 NavigationLink("Find Match") { MatchSearch(book: book, fileName: fileName) { await load() } }
-                Button("Unlock saved details") {
-                    Task {
-                        do { try await plex.unlock(bookID); message = "Unlocked. A Plex refresh can now replace them." }
-                        catch { message = "Couldn’t unlock. \(error.localizedDescription)" }
+                if store.server.canLockDetails {
+                    Button("Unlock saved details") {
+                        Task {
+                            do { try await store.server.unlock(bookID); message = "Unlocked. A Plex refresh can now replace them." }
+                            catch { message = "Couldn’t unlock. \(error.localizedDescription)" }
+                        }
                     }
                 }
             }
@@ -52,12 +54,12 @@ struct MatchSection: View {
         .task { await load() }
     }
     private func load() async {
-        book = try? await plex.details(Item(ratingKey: bookID, title: ""))
+        book = try? await store.server.details(bookID)
     }
 }
 
 struct MatchSearch: View {
-    @Environment(Plex.self) private var plex
+    @Environment(LibraryStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let book: Item
     let fileName: String
@@ -116,7 +118,7 @@ struct MatchSearch: View {
                 author = book.parentTitle ?? ""
             }
         }
-        .alert("Save these details to Plex?", isPresented: Binding(get: { picked != nil }, set: { if !$0 { picked = nil } }), presenting: picked) { r in
+        .alert("Save these details to \(store.server.kind.name)?", isPresented: Binding(get: { picked != nil }, set: { if !$0 { picked = nil } }), presenting: picked) { r in
             Button("Save") { apply(r) }
             Button("Cancel", role: .cancel) {}
         } message: { Text("This replaces the current title, summary and cover of “\(book.title)” with those of “\($0.title ?? "")”.") }
@@ -134,9 +136,9 @@ struct MatchSearch: View {
         status = "Saving…"
         Task {
             do {
-                let problem = try await plex.save(r, to: book.id)
+                let problem = try await store.server.save(r, to: book.id)
                 try? await Task.sleep(for: .seconds(1.5))   // give Plex a moment to store the cover
-                plex.revision += 1
+                store.revision += 1
                 await done()
                 if let problem { status = problem } else { dismiss() }
             } catch { status = "Couldn’t save. \(error.localizedDescription)" }

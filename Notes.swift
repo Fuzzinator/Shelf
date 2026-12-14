@@ -9,7 +9,7 @@ struct PinnedSpot: Codable, Identifiable, Hashable {
     var date = Date()
     var note = ""
 
-    // Finds the file by its Plex id first, in case the list has changed since the bookmark was made.
+    // Finds the file by the server's id first, in case the list has changed since the bookmark was made.
     func index(in tracks: [Item]) -> Int {
         tracks.firstIndex { $0.ratingKey == trackID } ?? min(track, max(tracks.count - 1, 0))
     }
@@ -67,7 +67,7 @@ extension Player {
         persistBookData()
     }
     // Plays from a bookmark. Where you were goes in the listening log, so you can get back.
-    func jump(to spot: PinnedSpot, in b: Item, tracks t: [Item], plex: Plex) {
+    func jump(to spot: PinnedSpot, in b: Item, tracks t: [Item], store: LibraryStore) {
         guard !t.isEmpty else { return }
         if book?.id == b.id {
             remember()
@@ -75,7 +75,7 @@ extension Player {
             resume()
         } else {
             if let mark = marks[b.id] { record(Spot(track: mark.track, seconds: mark.seconds, date: Date()), for: b.id) }
-            play(b, tracks: t, plex: plex, at: spot.index(in: t), from: spot.seconds)
+            play(b, tracks: t, store: store, at: spot.index(in: t), from: spot.seconds)
         }
     }
 
@@ -94,7 +94,7 @@ extension Player {
 // MARK: - Bookmarks
 
 struct BookmarksView: View {
-    @Environment(Plex.self) private var plex
+    @Environment(LibraryStore.self) private var store
     @Environment(Player.self) private var player
     @Environment(Downloads.self) private var downloads
     @Environment(\.dismiss) private var dismiss
@@ -111,7 +111,7 @@ struct BookmarksView: View {
                 ForEach(spots) { spot in
                     HStack(spacing: 12) {
                         Button {
-                            player.jump(to: spot, in: book, tracks: tracks, plex: plex)
+                            player.jump(to: spot, in: book, tracks: tracks, store: store)
                             dismiss()
                         } label: {
                             VStack(alignment: .leading, spacing: 3) {
@@ -137,7 +137,7 @@ struct BookmarksView: View {
             .sheet(item: $editing) { NoteEditor(spot: $0) }
             .task {
                 if let local = downloads.saved[book.id]?.tracks { tracks = local; return }
-                do { tracks = try await plex.tracks(book) } catch { failed = true }
+                do { tracks = try await store.server.tracks(book) } catch { failed = true }
             }
         }
     }

@@ -39,7 +39,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         Prefs.d.set(Array(finishedIDs), forKey: Scope.key("finished"))
     }
     var output = AVAudioSession.sharedInstance().currentRoute.outputs.first?.portName ?? ""
-    func reload() { if book != nil { load(index, at: time) } }
+    func reload() { if book != nil { let since = pausedAt; load(index, at: time); pausedAt = since } }
     private var target: Double?   // latest requested position
     private var seeking = false
     private var generation = 0
@@ -47,7 +47,10 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     var marks: [String: Bookmark] = (UserDefaults.standard.data(forKey: Scope.key("marks")))
         .flatMap { try? JSONDecoder().decode([String: Bookmark].self, from: $0) } ?? [:]
     private let av = AVPlayer()
-    private var plex: Plex?
+    private var store: LibraryStore?
+    private var linkExpiry: Date?   // when the link being streamed stops working
+    private var renewing = false
+    var pausedAt: Date?   // set while paused; after a while the server is asked for your place again
     private var artwork: MPMediaItemArtwork?
     private var ticks = 0
     private var autoTried: Set<String> = []   // books whose next book was already looked for
@@ -94,7 +97,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         }
     }
 
-    func play(_ b: Item, tracks fresh: [Item], plex p: Plex, at i: Int? = nil, from start: Double = 0) {
+    func play(_ b: Item, tracks fresh: [Item], store s: LibraryStore, at i: Int? = nil, from start: Double = 0) {
         guard !fresh.isEmpty else { return }
         // For a downloaded book, use the track list saved with the download, so the files on the phone are always found
         // even if the server has renumbered its tracks since.
@@ -103,7 +106,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         let switching = book?.id != b.id   // false when this book is already loaded (resuming from pause)
         if book != nil { save(); remember() }
         queue = []; setFinished(b.id, false)
-        plex = p; book = b; tracks = t; artwork = nil
+        store = s; book = b; tracks = t; artwork = nil
         let mark = marks[b.id]
         load(min(i ?? mark?.track ?? 0, t.count - 1), at: i == nil ? mark?.seconds ?? 0 : start)
         if switching { remember(started: true) }
@@ -111,18 +114,20 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         save()
         Task {
             let local = Downloads.cover(b.id)
-            guard let u = FileManager.default.fileExists(atPath: local.path) ? local : p.art(b), let (d, _) = try? await URLSession.shared.data(from: u),
+            guard let u = FileManager.default.fileExists(atPath: local.path) ? local : s.server.artURL(b), let (d, _) = try? await URLSession.shared.data(from: u),
                   let img = UIImage(data: d), book?.id == b.id else { return }
             artwork = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
             nowPlaying()
         }
     }
     func load(_ i: Int, at seconds: Double = 0) {
-        guard let plex, tracks.indices.contains(i), let key = tracks[i].Media?.first?.Part.first?.key else { return }
+        guard let server = store?.server, tracks.indices.contains(i) else { return }
+        pausedAt = nil
         index = i; time = seconds
         length = Double(tracks[i].duration ?? 0) / 1000
         paused = false
         let source: URL
+        linkExpiry = nil
         if let local = Downloads.local(book?.id ?? "", tracks[i]) {
             source = local   // a downloaded file always wins; no data is used
         } else {
@@ -139,7 +144,9 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
             }
             // Low data mode streams small on any network; otherwise only mobile data uses the chosen quality.
             let kbps = Mode.lowData ? Mode.lowDataKbps : mobile ? Prefs.d.integer(forKey: "cellQuality") : 0
-            source = kbps > 0 ? plex.transcode(tracks[i], kbps: kbps) : plex.media(key)
+            guard let stream = server.streamURL(tracks[i], kbps: kbps) else { return }
+            source = stream
+            linkExpiry = server.linkExpiry
         }
         let item = AVPlayerItem(url: source)
         item.audioTimePitchAlgorithm = .timeDomain
@@ -151,14 +158,51 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         seek(seconds)
         if playing { av.rate = speed }
     }
+    // Signs in again and reopens the stream at the same place, before the old link stops working.
+    private func renewLink(thenPlay: Bool) {
+        guard !renewing, let server = store?.server else { return }
+        renewing = true
+        let id = book?.id, old = linkExpiry
+        Task {
+            await server.renewLinks()
+            renewing = false
+            guard book?.id == id else { return }
+            if let new = server.linkExpiry, new > (old ?? .distantPast) {
+                let wasPaused = paused
+                load(index, at: time)
+                paused = wasPaused   // keeps the rewind after a pause
+            } else {
+                linkExpiry = Date().addingTimeInterval(120)   // couldn't renew; try again shortly
+            }
+            if thenPlay { resume() }
+        }
+    }
+    private var linkExpiring: Bool { linkExpiry.map { $0.timeIntervalSinceNow < 60 } ?? false }
     func resume() {
+        // Paused a while: you may have carried on somewhere else.
+        if let since = pausedAt, since.timeIntervalSinceNow < -300, let book, let store {
+            pausedAt = nil
+            Task {
+                await catchUp(book, store: store, wait: 3)
+                if self.book?.id == book.id { resume() }
+            }
+            return
+        }
+        if linkExpiring && !renewing { return renewLink(thenPlay: true) }
         if av.currentItem == nil || av.currentItem?.status == .failed { load(index, at: time) }   // recover a broken stream
         guard av.currentItem != nil else { return }
+        pausedAt = nil
         if paused { seek(max(time - Double(rewind), 0)); paused = false }
         try? AVAudioSession.sharedInstance().setActive(true)
         av.rate = speed; playing = true; nowPlaying()
     }
-    func pause() { av.pause(); playing = false; paused = true; save(); report("paused"); nowPlaying() }
+    func pause() {
+        let was = playing
+        av.pause(); playing = false; paused = true; save()
+        // Only a real pause is news to the server. Reporting an old one would undo listening done elsewhere.
+        if was { pausedAt = Date(); report(.paused) }
+        nowPlaying()
+    }
     func toggle() { playing ? pause() : resume() }
     func skip(_ s: Double) { seek(min(max(time + s, 0), max(length - 1, 0))) }
     // Only one seek runs at a time; rapid scrubbing just moves the target.
@@ -189,59 +233,78 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     }
     func setDefaultSpeed(_ s: Float) { defaultSpeed = s; Prefs.d.set(s, forKey: "speed"); applySpeed() }
     func applySpeed() { if playing { av.rate = speed }; nowPlaying() }
-    func stop() { if book != nil { pause() }; av.replaceCurrentItem(with: nil); book = nil }
+    func stop() { if playing { pause() } else { save() }; unload() }
+    // Lets go of the book without saving or reporting anything.
+    func unload() { av.replaceCurrentItem(with: nil); playing = false; pausedAt = nil; book = nil }
+    // Moves the loaded, paused book to a newer place from the server. The stream reopens when you press play.
+    func move(to i: Int, at seconds: Double) {
+        guard !playing, tracks.indices.contains(i) else { return }
+        av.replaceCurrentItem(with: nil); generation += 1; seeking = false; target = nil
+        index = i; time = seconds; length = Double(tracks[i].duration ?? 0) / 1000
+        nowPlaying()
+    }
+    // Makes the screens and lock screen redraw, for playback that started while Shelf was in the background.
+    func refresh() { let current = book; book = current; if current != nil { nowPlaying() } }
 
     private func tick(_ s: Double) {
         guard playing, !seeking, s.isFinite else { return }
         if av.currentItem?.status == .failed { pause(); notice = "Playback stopped. Press play to retry."; return }
         time = s
+        if linkExpiring { renewLink(thenPlay: false) }
         ticks += 1
         if ticks % 20 == 0 { save() }                  // every 10 s, on the phone
-        if ticks % 60 == 0 { report("playing") }       // every 30 s, to Plex
+        if ticks % 60 == 0 { report(.playing) }       // every 30 s, to the server
         if ticks % 60 == 30 { downloadNext() }         // every 30 s
         if let end = sleepAt, Date() >= end { sleepAt = nil; pause() }
     }
     // Once you're near the end of a book, downloads the next one in its collection, if that's turned on.
     // On mobile data it waits for Wi‑Fi, unless downloading on mobile data is allowed and low data mode is off.
     private func downloadNext() {
-        guard Prefs.d.bool(forKey: "autoNext"), !Mode.offline, let book, let plex, let downloads = Downloads.current,
+        guard Prefs.d.bool(forKey: "autoNext"), !Mode.offline, let book, let store, let downloads = Downloads.current,
               !autoTried.contains(book.id) else { return }
         let total = tracks.reduce(0.0) { $0 + Double($1.duration ?? 0) / 1000 }
         let done = tracks.prefix(index).reduce(time) { $0 + Double($1.duration ?? 0) / 1000 }
         guard total > 0, done / total * 100 >= Double(Prefs.d.integer(forKey: "autoNextAt")) else { return }
         if Net.shared.expensive && !(Prefs.d.bool(forKey: "cellDownloads") && !Mode.lowData) { return }
         autoTried.insert(book.id)
-        guard let next = plex.nextInCollection(after: book.id, skip: { self.finished($0) }),
+        guard let next = store.nextInCollection(after: book.id, skip: { self.finished($0) }),
               downloads.saved[next.id] == nil, downloads.active[next.id] == nil else { return }
         Task {
-            guard let t = try? await plex.tracks(next) else { autoTried.remove(book.id); return }
-            downloads.start(next, tracks: t, plex: plex)
+            guard let t = try? await store.server.tracks(next) else { autoTried.remove(book.id); return }
+            downloads.start(next, tracks: t, server: store.server)
         }
     }
     private func finished() {
-        report("stopped")
-        if Prefs.d.bool(forKey: "syncProgress"), tracks.indices.contains(index) { plex?.scrobble(tracks[index]) }
+        report(.stopped)
+        if Prefs.d.bool(forKey: "syncProgress"), let now = snapshot(.stopped) { store?.server.finishedPart(now) }
         if index + 1 < tracks.count { load(index + 1); save() }
         else if let book {
             playing = false; marks[book.id] = nil; persist(); setFinished(book.id, true)
             NotificationCenter.default.post(name: .bookFinished, object: book.id)
-            guard let next = queue.first, let plex else { return }
+            guard let next = queue.first, let store else { return }
             let rest = Array(queue.dropFirst())
             Task {
-                guard let t = try? await plex.tracks(next) else { return }
-                play(next, tracks: t, plex: plex)
+                guard let t = try? await store.server.tracks(next) else { return }
+                play(next, tracks: t, store: store)
                 queue = rest
             }
         }
     }
-    private func report(_ state: String) {
-        if Prefs.d.bool(forKey: "syncProgress"), tracks.indices.contains(index) { plex?.report(tracks[index], state: state, seconds: time) }
+    private func snapshot(_ state: PlaybackState) -> PlaybackUpdate? {
+        guard let book, tracks.indices.contains(index) else { return nil }
+        return PlaybackUpdate(book: book, tracks: tracks, index: index, seconds: time, state: state)
+    }
+    private func report(_ state: PlaybackState) {
+        if Prefs.d.bool(forKey: "syncProgress"), let now = snapshot(state) { store?.server.report(now) }
     }
     private func save() {
         guard let book, tracks.indices.contains(index) else { return }
         let total = tracks.reduce(0.0) { $0 + Double($1.duration ?? 0) / 1000 }
         let done = tracks.prefix(index).reduce(time) { $0 + Double($1.duration ?? 0) / 1000 }
-        marks[book.id] = Bookmark(book: book, track: index, seconds: time, progress: total > 0 ? min(done / total, 1) : 0, date: Date(), length: total)
+        // The date says when you were last *here*, so saving an untouched position again doesn't make it look new.
+        let old = marks[book.id]
+        let date = old.map { $0.track == index && abs($0.seconds - time) < 1 ? $0.date : Date() } ?? Date()
+        marks[book.id] = Bookmark(book: book, track: index, seconds: time, progress: total > 0 ? min(done / total, 1) : 0, date: date, length: total)
         persist()
     }
     func persist() { UserDefaults.standard.set(try? JSONEncoder().encode(marks), forKey: Scope.key("marks")) }

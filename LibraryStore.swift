@@ -1,0 +1,131 @@
+import Foundation
+import Observation
+
+// The app's view of your library: which server is in use, and what Shelf has learned about its books.
+// None of this depends on the kind of server.
+@MainActor @Observable final class LibraryStore {
+    // Plex's own sign-in and server picking, for the setup screens.
+    let plex: PlexServer
+    let audiobookshelf = AudiobookshelfServer()
+    // Whatever's serving the current library. Every request for books, audio or progress goes through this.
+    private(set) var server: any BookServer
+
+    var sources: [Source] = UserDefaults.standard.data(forKey: "sources").flatMap { try? JSONDecoder().decode([Source].self, from: $0) } ?? [] {
+        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(sources), forKey: "sources") }
+    }
+    var sourceID: String { server.serverID + "/" + server.libraryID }
+    var serverGroups: [String] { sources.map(\.server).reduce(into: []) { if !$0.contains($1) { $0.append($1) } } }
+    var current: Source? { sources.first { $0.id == sourceID } }
+    var isOwner: Bool { server.isOwner }
+
+    var suggestions: [Series] = []
+    var searchText: [String: String] = [:]
+    var collected: Set<String> = []
+    var collectionBooks: [[String]] = []   // each collection's books, in the collection's order
+    var revision = 0   // bumped after an edit so screens reload
+    var known: [String: Item] = [:]   // books with their cleaned titles
+    // Books skipped in Fix matches, kept per server. Held here, not in the screen, so every visit sees the same list.
+    var skippedMatches: [String] = UserDefaults.standard.stringArray(forKey: Scope.key("skippedMatches")) ?? []
+    func setSkipped(_ ids: [String]) {
+        skippedMatches = ids
+        UserDefaults.standard.set(ids, forKey: Scope.key("skippedMatches"))
+    }
+
+    init() {
+        let plex = PlexServer()
+        self.plex = plex
+        server = plex
+        plex.addressChanged = { [weak self] id, base, token in self?.moved(id, to: base, token: token) }
+        let saved = UserDefaults.standard.string(forKey: "serverKind").flatMap(ServerKind.init) ?? .plex
+        server = implementation(for: saved)
+    }
+    // The one place that decides which API to use.
+    private func implementation(for kind: ServerKind) -> any BookServer {
+        switch kind {
+        case .plex: return plex
+        case .audiobookshelf: return audiobookshelf
+        }
+    }
+    private func moved(_ serverID: String, to base: URL, token: String) {
+        for i in sources.indices where sources[i].server == serverID && (sources[i].base != base || sources[i].token != token) {
+            sources[i].base = base; sources[i].token = token
+        }
+    }
+
+    func choose(_ l: Library) {
+        plex.choose(l)
+        server = plex
+        UserDefaults.standard.set(server.kind.rawValue, forKey: "serverKind")
+        UserDefaults.standard.set(server.serverID, forKey: "activeServer")
+        remember(title: l.title)
+    }
+    // Saves (or refreshes) the library in use in the list of added libraries.
+    func remember(title: String? = nil) {
+        guard let s = server.source(libraryTitle: title, previous: current) else { return }
+        if let i = sources.firstIndex(where: { $0.id == s.id }) { if sources[i] != s { sources[i] = s } } else { sources.append(s) }
+    }
+    // Switches to an added library. The app reloads when sourceID changes.
+    func use(_ s: Source) {
+        let kind = s.kind ?? .plex
+        server = implementation(for: kind)
+        UserDefaults.standard.set(kind.rawValue, forKey: "serverKind")
+        server.use(s)
+        UserDefaults.standard.set(s.server, forKey: "activeServer")
+        skippedMatches = UserDefaults.standard.stringArray(forKey: Scope.key("skippedMatches")) ?? []
+        known = [:]; searchText = [:]; collected = []; collectionBooks = []; suggestions = []; authorNames = [:]
+    }
+    // Adds (or refreshes) an Audiobookshelf library after signing in. The caller switches to it.
+    func add(_ library: Library, onAudiobookshelf id: String) -> Source? {
+        guard let s = audiobookshelf.source(library, on: id) else { return nil }
+        if let i = sources.firstIndex(where: { $0.id == s.id }) { sources[i] = s } else { sources.append(s) }
+        return s
+    }
+    func signOut() {
+        plex.signOut()
+        audiobookshelf.signOut()
+        server = plex
+        sources = []
+        ["serverKind", "activeServer"].forEach { UserDefaults.standard.removeObject(forKey: $0) }
+    }
+
+    // Authors as the server has them (before any changes made only in Shelf), by name.
+    var authorNames: [String: String] = [:]   // author's id on the server → name
+    var authors: [(name: String, id: String)] {
+        authorNames.map { (name: $0.value, id: $0.key) }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+    func renamed(_ books: [Item]) -> [Item] { LocalEdits.apply(to: books) }
+    func setAuthor(_ id: String, _ name: String) { LocalEdits.setAuthor(id, name) }
+
+    // Every book's files, from the server, also kept on the phone so series can be found right away next time.
+    func freshPaths() async throws -> [String: [(file: String, title: String)]] {
+        let file = pathsFile   // the library could be switched while this loads
+        let found = try await server.paths()
+        let stored = found.mapValues { $0.map { [$0.file, $0.title] } }
+        try? JSONEncoder().encode(stored).write(to: file, options: .atomic)
+        return found
+    }
+    private var pathsFile: URL { URL.cachesDirectory.appending(path: "paths-" + sourceID.filter { $0.isLetter || $0.isNumber } + ".json") }
+    func cachedPaths() -> [String: [(file: String, title: String)]] {
+        guard let d = try? Data(contentsOf: pathsFile), let stored = try? JSONDecoder().decode([String: [[String]]].self, from: d) else { return [:] }
+        return stored.mapValues { $0.compactMap { $0.count == 2 ? (file: $0[0], title: $0[1]) : nil } }
+    }
+
+    // The next book to read after this one, from a collection it's in. Series numbers ("Book 3") set the
+    // order when Shelf found them; otherwise it's the collection's own order. Books `skip` says no to
+    // (finished ones) are passed over.
+    func nextInCollection(after id: String, skip: (Item) -> Bool) -> Item? {
+        func number(_ b: Item) -> Double? { b.place?.components(separatedBy: "· Book ").last.flatMap { Double($0) } }
+        for list in collectionBooks where list.contains(id) {
+            let books = list.compactMap { known[$0] }
+            guard let current = books.first(where: { $0.id == id }) else { continue }
+            let after: [Item]
+            if let n = number(current), books.filter({ number($0) != nil }).count > 1 {
+                after = books.filter { (number($0) ?? -1) > n }.sorted { (number($0) ?? 0) < (number($1) ?? 0) }
+            } else {
+                after = Array(books.drop { $0.id != id }.dropFirst())
+            }
+            if let next = after.first(where: { !skip($0) }) { return next }
+        }
+        return nil
+    }
+}

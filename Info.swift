@@ -30,7 +30,7 @@ struct FileInfo: Decodable {
 }
 
 struct InfoView: View {
-    @Environment(Plex.self) private var plex
+    @Environment(LibraryStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let track: Item
     @State private var rows: [(String, String)] = []
@@ -51,7 +51,7 @@ struct InfoView: View {
             .toolbar { Button("Done") { dismiss() } }
         }
         .task {
-            do { let file = try await plex.info(track.id); rows = file?.rows ?? []; status = rows.isEmpty ? "No info found." : nil }
+            do { rows = try await store.server.fileInfo(track.id); status = rows.isEmpty ? "No info found." : nil }
             catch { status = "Connect to your server to see file info." }
         }
     }

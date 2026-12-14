@@ -3,7 +3,7 @@ import SwiftUI
 @main struct ShelfApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     // Shared with Siri and Shortcuts, which can start playback before the app has opened.
-    @State private var plex = Services.plex
+    @State private var store = Services.store
     @State private var player = Services.player
     @State private var downloads = Services.downloads
     @AppStorage("theme") private var theme = "system"
@@ -20,9 +20,9 @@ import SwiftUI
     var body: some Scene {
         WindowGroup {
             Group {
-                if plex.base != nil && plex.library != nil { LibraryView() } else { SetupView() }
+                if store.server.isReady { LibraryView() } else { SetupView() }
             }
-            .environment(plex).environment(player).environment(downloads)
+            .environment(store).environment(player).environment(downloads)
             .preferredColorScheme(theme == "light" ? .light : theme == "dark" ? .dark : nil)
             .tint(palette[accent])
             .onAppear { applyTint() }
@@ -32,7 +32,8 @@ import SwiftUI
 }
 
 struct SetupView: View {
-    @Environment(Plex.self) private var plex
+    @Environment(LibraryStore.self) private var store
+    private var plex: PlexServer { store.plex }
     @Environment(\.openURL) private var openURL
     @State private var servers: [Server] = []
     @State private var libraries: [Library] = []
@@ -56,12 +57,15 @@ struct SetupView: View {
                     }
                 } else {
                     Section("Which library holds your audiobooks?") {
-                        ForEach(libraries) { l in Button(l.title) { plex.choose(l) } }
+                        ForEach(libraries) { l in Button(l.title) { store.choose(l) } }
                     }
+                }
+                if libraries.isEmpty {
+                    Section { NavigationLink("Sign in to Audiobookshelf") { AudiobookshelfSignIn() } }
                 }
                 if busy { ProgressView() }
                 if let error { Text(error).foregroundStyle(.red) }
-                if plex.accountToken != nil { Button("Sign out", role: .destructive) { plex.signOut() } }
+                if plex.accountToken != nil { Button("Sign out", role: .destructive) { store.signOut() } }
             }
             .navigationTitle("Shelf")
             .task { if plex.accountToken != nil { run { servers = try await plex.servers() } } }
@@ -77,12 +81,12 @@ struct SetupView: View {
 }
 
 struct Cover: View {
-    @Environment(Plex.self) private var plex
+    @Environment(LibraryStore.self) private var store
     let book: Item
     var body: some View {
         Color.secondary.opacity(0.15).aspectRatio(1, contentMode: .fit)
             .overlay {
-                AsyncImage(url: FileManager.default.fileExists(atPath: Downloads.cover(book.id).path) ? Downloads.cover(book.id) : plex.art(book)) { $0.resizable().scaledToFill() }
+                AsyncImage(url: FileManager.default.fileExists(atPath: Downloads.cover(book.id).path) ? Downloads.cover(book.id) : store.server.artURL(book)) { $0.resizable().scaledToFill() }
                 placeholder: { Image(systemName: "book.closed").font(.title).foregroundStyle(.secondary) }
             }
             .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -91,7 +95,7 @@ struct Cover: View {
 }
 
 struct LibraryView: View {
-    @Environment(Plex.self) private var plex
+    @Environment(LibraryStore.self) private var store
     @Environment(Player.self) private var player
     @Environment(Downloads.self) private var downloads
     @AppStorage("offline") private var offline = false
@@ -113,16 +117,16 @@ struct LibraryView: View {
         var text = paths.mapValues { $0.first?.file ?? "" }
         var members: Set<String> = []
         var lists: [[String]] = []
-        for c in (try? await plex.browse("/library/sections/\(plex.library ?? "")/collections")) ?? [] {
+        for c in (try? await store.server.browse(store.server.collectionsPath)) ?? [] {
             var list: [String] = []
-            for n in (try? await plex.browse(c.key)) ?? [] {
+            for n in (try? await store.server.browse(c.key)) ?? [] {
                 if let id = n.ratingKey { text[id, default: ""] += " " + c.title; members.insert(id); list.append(id) }
             }
             lists.append(list)
         }
-        plex.searchText = text
-        plex.collected = members
-        plex.collectionBooks = lists
+        store.searchText = text
+        store.collected = members
+        store.collectionBooks = lists
     }
     var body: some View {
         TabView(selection: $tab) {
@@ -138,11 +142,11 @@ struct LibraryView: View {
             .tabItem { Label("Library", systemImage: "books.vertical") }
             .tag(1)
         NavigationStack {
-            BrowseView(title: "Collections", path: "/library/sections/\(plex.library ?? "")/collections", showDownloads: true)
+            BrowseView(title: "Collections", path: store.server.collectionsPath, showDownloads: true)
                 .navigationDestination(for: Item.self) { BookView(book: $0) }
                 .navigationDestination(for: BrowseRoute.self) { BrowseView(title: $0.title, path: $0.path) }
         }
-            .id("collections-\(plex.library ?? "")-\(resets[2])")
+            .id("collections-\(store.server.libraryID)-\(resets[2])")
             .modifier(MiniPlayer())
             .tabItem { Label("Collections", systemImage: "square.stack") }
             .tag(2)
@@ -156,30 +160,32 @@ struct LibraryView: View {
             .tabItem { Label("Settings", systemImage: "gearshape") }
             .tag(3)
         }
-        .id(plex.sourceID)   // a different library starts every tab fresh
+        .id(store.sourceID)   // a different library starts every tab fresh
+        .onAppear { player.refresh() }
         .alert(player.notice ?? "", isPresented: Binding(get: { player.notice != nil }, set: { if !$0 { player.notice = nil } })) {}
-        .task(id: plex.sourceID) { books = []; series = []; loading = true; await load() }
+        .task(id: store.sourceID) { books = []; series = []; loading = true; await load() }
         .onChange(of: phase) {
             if phase == .active {
+                player.refresh()
                 downloads.trimIfLow(player)
-                Task { await player.sync(plex, books: Array(plex.known.values), force: false) }
+                Task { await player.sync(store, books: Array(store.known.values), force: false) }
             }
         }
         .alert("Remove this download?", isPresented: Binding(get: { player.removal != nil }, set: { if !$0 { player.removal = nil } }), presenting: player.removal) { b in
             Button("Remove", role: .destructive) { downloads.remove(b.id) }
             Button("Cancel", role: .cancel) {}
         } message: { Text("Are you sure you want to delete the download of \($0.title)? This cannot be undone.") }
-        .onChange(of: plex.revision) { Task { await load() } }
+        .onChange(of: store.revision) { Task { await load() } }
         .onChange(of: Net.shared.generation) {
             // A different network means a different address for your server.
-            plex.stale()
-            Task { await plex.validate() }
+            store.server.stale()
+            Task { await store.server.validate() }
         }
         .onChange(of: Net.shared.online) { _, online in
             if online {
                 asked = false
                 if offline && Prefs.d.bool(forKey: "offlineFromPrompt") { askOnline = true }
-                else if !offline && plex.known.isEmpty { Task { await load() } }
+                else if !offline && store.known.isEmpty { Task { await load() } }
             } else {
                 // Wait a moment, so a brief blip while switching networks doesn't ask.
                 Task {
@@ -196,7 +202,7 @@ struct LibraryView: View {
             Button("Turn On Offline Mode") { Prefs.d.set(true, forKey: "offlineFromPrompt"); offline = true }
             Button("Not Now", role: .cancel) {}
         } message: {
-            Text("Shelf can’t reach the internet or your Plex server. Offline mode shows your downloaded books and stops trying to connect. You can change it any time in Settings.")
+            Text("Shelf can’t reach the internet or your server. Offline mode shows your downloaded books and stops trying to connect. You can change it any time in Settings.")
         }
         .alert("You’re back online", isPresented: $askOnline) {
             Button("Turn Off Offline Mode") { offline = false }
@@ -216,73 +222,75 @@ struct LibraryView: View {
         if offline {
             // Only what's on the phone: downloaded books, and no requests to the server.
             books = downloads.saved.values.map(\.book); series = []
-            plex.known = [:]; plex.suggestions = []; plex.searchText = [:]; plex.collected = []
+            store.known = [:]; store.suggestions = []; store.searchText = [:]; store.collected = []
             error = nil; loading = false
             return
         }
         // Every track's file path, kept from last time and refreshed below (it can be several megabytes).
-        var paths = plex.cachedPaths()
+        var paths = store.cachedPaths()
         do {
-            let raw = try await plex.books()
-            plex.authorNames = Dictionary(raw.compactMap { b in b.parentRatingKey.flatMap { id in b.parentTitle.map { (id, $0) } } },
+            let raw = try await store.server.books()
+            store.authorNames = Dictionary(raw.compactMap { b in b.parentRatingKey.flatMap { id in b.parentTitle.map { (id, $0) } } },
                                           uniquingKeysWith: { a, _ in a })
             func publish() {
-                (books, series) = Series.build(plex.renamed(raw), paths: paths)
-                plex.suggestions = series
-                plex.known = Dictionary(books.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+                (books, series) = Series.build(store.renamed(raw), paths: paths)
+                store.suggestions = series
+                store.known = Dictionary(books.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
                 error = nil; asked = false
-                player.update(plex.known)
+                player.update(store.known)
             }
             publish()
             // So Siri can find books by name, even before Shelf has loaded the library.
-            Catalog.save(books, source: plex.sourceID)
+            Catalog.save(books, source: store.sourceID)
             ShelfShortcuts.updateAppShortcutParameters()
-            downloads.resume(plex: plex)
-            downloads.update(plex.known, plex: plex)
+            downloads.resume(server: store.server)
+            downloads.update(store.known, server: store.server)
             loading = false
             // The library shows first. The fresh file list comes after, and rebuilds series when it arrives.
             // Low data mode keeps the one it already has.
-            if !Mode.lowData, let fresh = try? await plex.paths() { paths = fresh; publish() }
+            if !Mode.lowData, let fresh = try? await store.freshPaths() { paths = fresh; publish() }
         } catch { if !offline && !offerOffline() { player.notice = "Can’t reach your server. Downloaded books still play." } }
         loading = false
-        if let s = try? await plex.servers().first(where: { $0.id == plex.server }) {
-            plex.isOwner = s.owned == true
-            UserDefaults.standard.set(plex.isOwner, forKey: "owner")
-            UserDefaults.standard.set(s.name, forKey: "serverName")
-        }
-        plex.remember(title: try? await plex.libraries().first { $0.id == plex.library }?.title)
+        await store.server.refreshAccount()
+        store.remember(title: try? await store.server.libraries().first { $0.id == store.server.libraryID }?.title)
         await index(paths)
-        await player.sync(plex, books: books, force: true)
+        await player.sync(store, books: books, force: true)
     }
 }
 
 struct MiniPlayer: ViewModifier {
-    @Environment(Player.self) private var player
     @State private var showPlayer = false
     func body(content: Content) -> some View {
-        content.safeAreaInset(edge: .bottom) {
-            if let book = player.book {
-                HStack(spacing: 12) {
-                    Cover(book: book).frame(width: 48)
-                    VStack(alignment: .leading) {
-                        Text(book.title).font(.subheadline.weight(.semibold))
-                        Text(book.author).font(.caption).foregroundStyle(.secondary)
-                    }.lineLimit(1)
-                    Spacer()
-                    Button { player.toggle() } label: { Image(systemName: player.playing ? "pause.fill" : "play.fill").font(.title2).frame(width: 44, height: 44) }
-                }
-                .padding(10).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
-                .padding(.horizontal)
-                .onTapGesture { showPlayer = true }
-            }
-        }
+        content.safeAreaInset(edge: .bottom) { MiniPlayerBar { showPlayer = true } }
         .sheet(isPresented: $showPlayer) { NowPlayingView().presentationDragIndicator(.visible) }
+    }
+}
+
+// Its own view, so it redraws whenever playback changes, however playback was started.
+struct MiniPlayerBar: View {
+    @Environment(Player.self) private var player
+    let open: () -> Void
+    var body: some View {
+        if let book = player.book {
+            HStack(spacing: 12) {
+                Cover(book: book).frame(width: 48)
+                VStack(alignment: .leading) {
+                    Text(book.title).font(.subheadline.weight(.semibold))
+                    Text(book.author).font(.caption).foregroundStyle(.secondary)
+                }.lineLimit(1)
+                Spacer()
+                Button { player.toggle() } label: { Image(systemName: player.playing ? "pause.fill" : "play.fill").font(.title2).frame(width: 44, height: 44) }
+            }
+            .padding(10).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+            .padding(.horizontal)
+            .onTapGesture { open() }
+        }
     }
 }
 
 struct BookView: View {
     @State private var inspecting: Item?
-    @Environment(Plex.self) private var plex
+    @Environment(LibraryStore.self) private var store
     @Environment(Player.self) private var player
     @Environment(Downloads.self) private var downloads
     let book: Item
@@ -290,7 +298,7 @@ struct BookView: View {
     @State private var info: Item?
     @State private var error: String?
 
-    private var current: Item { plex.known[book.id] ?? book }
+    private var current: Item { store.known[book.id] ?? book }
     @State private var sheet: String?
 
     var body: some View {
@@ -305,7 +313,7 @@ struct BookView: View {
                     if !info.narrators.isEmpty { Text("Narrated by \(info.narrators)").font(.subheadline) }
                     Text([info.year.map(String.init), info.studio].compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
                 }
-                Button { player.play(current, tracks: tracks, plex: plex) } label: {
+                Button { player.play(current, tracks: tracks, store: store) } label: {
                     // A Label inside a List lines up its icon in a column, which pushes the text off center.
                     HStack(spacing: 6) {
                         Image(systemName: "play.fill")
@@ -318,7 +326,7 @@ struct BookView: View {
                 } else if downloads.saved[book.id] != nil {
                     Button("Remove download", role: .destructive) { player.removal = current }.buttonStyle(.borderless)
                 } else {
-                    Button("Download", systemImage: "arrow.down.circle") { downloads.start(book, tracks: tracks, plex: plex) }
+                    Button("Download", systemImage: "arrow.down.circle") { downloads.start(book, tracks: tracks, server: store.server) }
                         .buttonStyle(.borderless).disabled(tracks.isEmpty)
                     if let e = downloads.error { Text(e).foregroundStyle(.red) }
                 }
@@ -331,14 +339,14 @@ struct BookView: View {
             .multilineTextAlignment(.center).frame(maxWidth: .infinity).listRowSeparator(.hidden)
             ForEach(Array(tracks.enumerated()), id: \.element.id) { i, t in
                 HStack {
-                Button { player.play(current, tracks: tracks, plex: plex, at: i) } label: {
+                Button { player.play(current, tracks: tracks, store: store, at: i) } label: {
                     HStack {
                         Text(book.folder == nil ? t.label(i + 1) : t.title).foregroundStyle(player.book?.id == book.id && player.index == i ? Color(UIColor.tintColor) : .primary)
                         Spacer()
                         Text(clock(Double(t.duration ?? 0) / 1000)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     }
                 }
-                    if plex.isOwner { Button { inspecting = t } label: { Image(systemName: "info.circle") }.accessibilityLabel("File info") }
+                    if store.isOwner { Button { inspecting = t } label: { Image(systemName: "info.circle") }.accessibilityLabel("File info") }
                 }.buttonStyle(.borderless)
             }
         }
@@ -349,20 +357,20 @@ struct BookView: View {
         }
         .modifier(BookSheets(book: current, sheet: $sheet))
         .sheet(item: $inspecting) { InfoView(track: $0) }
-        .task(id: plex.revision) {
+        .task(id: store.revision) {
             if book.folder == nil {
-                Task { info = try? await plex.details(book) }
-                Task { if let fresh = try? await plex.tracks(book) { player.adopt(book, tracks: fresh) } }
+                Task { info = try? await store.server.details(book.id) }
+                Task { if let fresh = try? await store.server.tracks(book) { await player.adopt(book, tracks: fresh, server: store.server) } }
             }
             if let local = downloads.saved[book.id] { tracks = local.tracks; return }
-            do { tracks = try await plex.tracks(book) }
+            do { tracks = try await store.server.tracks(book) }
             catch { self.error = "Couldn’t load chapters. Go back and try again." }
         }
     }
 }
 
 struct NowPlayingView: View {
-    @Environment(Plex.self) private var plex
+    @Environment(LibraryStore.self) private var store
     @Environment(Player.self) private var player
     @State private var drag: Double?
     @State private var panel: String?
@@ -438,25 +446,25 @@ func clock(_ s: Double) -> String {
 
 // Switches to another added library. A different server also has its own positions and downloads,
 // so playback and downloads in progress stop first.
-@MainActor func switchLibrary(to s: Source, plex: Plex, player: Player, downloads: Downloads) {
-    guard s.id != plex.sourceID else { return }
-    let newServer = s.server != plex.server
+@MainActor func switchLibrary(to s: Source, store: LibraryStore, player: Player, downloads: Downloads) {
+    guard s.id != store.sourceID else { return }
+    let newServer = s.server != store.server.serverID
     if newServer { player.stop(); downloads.stopAll() }
-    plex.use(s)
+    store.use(s)
     if newServer { player.loadSaved(); downloads.load() }
 }
 
 // The added libraries, grouped by server, for a menu.
 struct SourceMenu: View {
-    @Environment(Plex.self) private var plex
+    @Environment(LibraryStore.self) private var store
     @Environment(Player.self) private var player
     @Environment(Downloads.self) private var downloads
     var body: some View {
-        ForEach(plex.serverGroups, id: \.self) { server in
-            Section(plex.sources.first { $0.server == server }?.serverName ?? "") {
-                ForEach(plex.sources.filter { $0.server == server }) { s in
-                    Button { switchLibrary(to: s, plex: plex, player: player, downloads: downloads) } label: {
-                        if s.id == plex.sourceID { Label(s.libraryTitle, systemImage: "checkmark") } else { Text(s.libraryTitle) }
+        ForEach(store.serverGroups, id: \.self) { server in
+            Section(store.sources.first { $0.server == server }?.serverName ?? "") {
+                ForEach(store.sources.filter { $0.server == server }) { s in
+                    Button { switchLibrary(to: s, store: store, player: player, downloads: downloads) } label: {
+                        if s.id == store.sourceID { Label(s.libraryTitle, systemImage: "checkmark") } else { Text(s.libraryTitle) }
                     }
                 }
             }
@@ -466,7 +474,9 @@ struct SourceMenu: View {
 
 // Adds a library from any server you can reach, then switches to it.
 struct AddSourceView: View {
-    @Environment(Plex.self) private var plex
+    @Environment(LibraryStore.self) private var store
+    private var plex: PlexServer { store.plex }
+    @Environment(\.openURL) private var openURL
     @Environment(Player.self) private var player
     @Environment(Downloads.self) private var downloads
     @Environment(\.dismiss) private var dismiss
@@ -480,11 +490,14 @@ struct AddSourceView: View {
     var body: some View {
         NavigationStack {
             List {
+                if picked == nil {
+                    Section { NavigationLink("Audiobookshelf server") { AudiobookshelfSignIn { dismiss() } } }
+                }
                 if let picked {
                     Section("Libraries on \(picked.name)") {
                         if libraries.isEmpty && !busy { Text("No music libraries on this server.").foregroundStyle(.secondary) }
                         ForEach(libraries) { l in
-                            let added = plex.sources.contains { $0.server == picked.id && $0.library == l.id }
+                            let added = store.sources.contains { $0.server == picked.id && $0.library == l.id }
                             Button { add(l, on: picked) } label: {
                                 HStack {
                                     Text(l.title).foregroundStyle(added ? .secondary : .primary); Spacer()
@@ -495,17 +508,20 @@ struct AddSourceView: View {
                     }
                     Button("Choose another server") { self.picked = nil; libraries = []; address = nil }
                 } else {
-                    Section("Choose a server") {
+                    Section("Plex servers") {
+                        if plex.accountToken == nil {
+                            Button("Sign in with Plex") { run { try await plex.signIn { openURL($0) }; servers = try await plex.servers() } }
+                        }
                         ForEach(servers) { s in
                             Button { open(s) } label: {
                                 HStack {
                                     Text(s.name).foregroundStyle(.primary); Spacer()
-                                    if s.id == plex.server { Text("Current").font(.caption).foregroundStyle(.secondary) }
+                                    if s.id == store.server.serverID { Text("Current").font(.caption).foregroundStyle(.secondary) }
                                     Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
                                 }
                             }
                         }
-                        if servers.isEmpty && !busy { Text("No servers found on your Plex account.").foregroundStyle(.secondary) }
+                        if servers.isEmpty && !busy && plex.accountToken != nil { Text("No servers found on your Plex account.").foregroundStyle(.secondary) }
                     }
                 }
                 if busy { ProgressView() }
@@ -514,7 +530,7 @@ struct AddSourceView: View {
             .navigationTitle("Add a library")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Cancel") { dismiss() } }
-            .task { run { servers = try await plex.servers() } }
+            .task { if plex.accountToken != nil { run { servers = try await plex.servers() } } }
         }
     }
     private func open(_ s: Server) {
@@ -528,8 +544,8 @@ struct AddSourceView: View {
         guard let address else { return }
         let source = Source(server: s.id, serverName: s.name, library: l.id, libraryTitle: l.title,
                             base: address.0, token: address.1, owned: s.owned == true)
-        plex.sources.append(source)
-        switchLibrary(to: source, plex: plex, player: player, downloads: downloads)
+        store.sources.append(source)
+        switchLibrary(to: source, store: store, player: player, downloads: downloads)
         dismiss()
     }
     private func run(_ work: @escaping () async throws -> Void) {

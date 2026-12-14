@@ -41,19 +41,20 @@ struct Failure: Identifiable { let book: Item; let tracks: [Item]; let message: 
         }
     }
     // kbps: the quality to download at, for picking up an earlier download; otherwise the setting.
-    func start(_ book: Item, tracks: [Item], plex: Plex, kbps: Int? = nil) {
+    func start(_ book: Item, tracks: [Item], server: any BookServer, kbps: Int? = nil) {
         guard jobs[book.id] == nil, !tracks.isEmpty else { return }
         if Mode.offline { error = "Offline mode is on. Turn it off in Settings to download."; return }
         // Make sure there's room first, clearing finished books if that's turned on. A book already partly
         // downloaded only needs the rest.
-        let need = max(Self.expectedBytes(tracks, kbps: kbps ?? Prefs.d.integer(forKey: "downloadQuality")) - Self.bytes(book.id), 0)
+        // 0 = original file, which is all some servers offer.
+        let kbps = server.canMakeSmallCopies ? kbps ?? Prefs.d.integer(forKey: "downloadQuality") : 0
+        let need = max(Self.expectedBytes(tracks, kbps: kbps) - Self.bytes(book.id), 0)
         trimIfLow(Services.player, extra: need)
         if need > 0, Self.freeBytes < need + 300_000_000 {
             error = "There isn’t enough space on this iPhone for “\(book.title)”. It needs about \(need.formatted(.byteCount(style: .file))) and \(Self.freeBytes.formatted(.byteCount(style: .file))) is free. Remove some downloads in Settings › Downloads › Storage."
             return
         }
         progress[book.id] = 0; error = nil; active[book.id] = book; failed[book.id] = nil
-        let kbps = kbps ?? Prefs.d.integer(forKey: "downloadQuality")   // 0 = original file
         pending[book.id] = Pending(book: book, tracks: tracks, kbps: kbps); persistPending()
         UIApplication.shared.isIdleTimerDisabled = true
         jobs[book.id] = Task {
@@ -71,19 +72,16 @@ struct Failure: Identifiable { let book: Item; let tracks: [Item]; let message: 
                     let target = kbps > 0 ? Self.small(book.id, t) : Self.file(book.id, t)
                     let start = before
                     if Self.local(book.id, t) == nil {   // either version already here counts
-                        guard let key = t.Media?.first?.Part.first?.key else { throw URLError(.fileDoesNotExist) }
                         // A converted file's size isn't known in advance, so estimate it for the progress bar.
                         let estimate = kbps > 0 ? Int64(Double(t.duration ?? 0) / 1000 * Double(kbps) * 125) : 0
-                        if kbps > 0 { try await plex.prepareSmallCopy(t, kbps: kbps) }
+                        try await server.prepareDownload(t, kbps: kbps)
                         try await Fetcher.shared.download({
-                            var request = URLRequest(url: kbps > 0 ? plex.smallCopy(t, kbps: kbps) : plex.media(key))
+                            var request = try server.downloadRequest(t, kbps: kbps)
                             request.allowsExpensiveNetworkAccess = Prefs.d.bool(forKey: "cellDownloads") && !Mode.lowData
-                            request.setValue(plex.clientID, forHTTPHeaderField: "X-Plex-Client-Identifier")
-                            request.setValue("Shelf", forHTTPHeaderField: "X-Plex-Product")
                             return request
                         }, to: target, estimate: estimate, beforeRetry: { attempt in
-                            if attempt >= 2 { try? await plex.reconnect() }
-                            if kbps > 0 { try? await plex.prepareSmallCopy(t, kbps: kbps) }
+                            if attempt >= 2 { try? await server.reconnect() }
+                            try? await server.prepareDownload(t, kbps: kbps)
                         }) { fraction in
                             Task { @MainActor in self.progress[book.id] = (start + fraction * lengths[i]) / total }
                         }
@@ -91,7 +89,7 @@ struct Failure: Identifiable { let book: Item; let tracks: [Item]; let message: 
                     before += lengths[i]
                     progress[book.id] = before / total
                 }
-                if let art = plex.art(book) { try? await fetch(art, to: Self.cover(book.id)) }
+                if let art = server.artURL(book) { try? await fetch(art, to: Self.cover(book.id)) }
                 try Task.checkCancellation()
                 saved[book.id] = SavedBook(book: book, tracks: tracks, quality: kbps)
                 persist()
@@ -100,7 +98,7 @@ struct Failure: Identifiable { let book: Item; let tracks: [Item]; let message: 
                 if !Task.isCancelled {
                     pending[book.id] = nil; persistPending()
                     var message = Self.explain(error)
-                    if kbps > 0, error is PlexError || error is TitleError { message += " You can switch to Original in Settings › Downloads." }
+                    if kbps > 0, error is ServerError || error is TitleError { message += " You can switch to Original in Settings › Downloads." }
                     failed[book.id] = Failure(book: book, tracks: tracks, message: message)
                     self.error = "Download stopped: \(message)"
                 }
@@ -110,7 +108,7 @@ struct Failure: Identifiable { let book: Item; let tracks: [Item]; let message: 
         }
     }
     static func explain(_ e: Error) -> String {
-        if let p = e as? PlexError { return p.status == 401 || p.status == 403 ? "Plex refused access (\(p.status))." : "Plex returned error \(p.status)." }
+        if let p = e as? ServerError { return p.status == 401 || p.status == 403 ? "Your server refused access (\(p.status))." : "Your server returned error \(p.status)." }
         switch (e as? URLError)?.code {
         case .timedOut: return "The server stopped responding. Partial files are kept, so retry continues."
         case .networkConnectionLost, .notConnectedToInternet: return "The connection dropped. Retry continues where it stopped."
@@ -127,11 +125,11 @@ struct Failure: Identifiable { let book: Item; let tracks: [Item]; let message: 
         try? FileManager.default.removeItem(at: to)
         try FileManager.default.moveItem(at: temp, to: to)
     }
-    func update(_ books: [String: Item], plex: Plex) {
+    func update(_ books: [String: Item], server: any BookServer) {
         for (id, old) in saved {
             guard let fresh = books[id], fresh.title != old.book.title || fresh.thumb != old.book.thumb else { continue }
             saved[id] = SavedBook(book: fresh, tracks: old.tracks, quality: old.quality)
-            if !Mode.lowData, let art = plex.art(fresh) { Task { try? await fetch(art, to: Self.cover(id)) } }
+            if !Mode.lowData, let art = server.artURL(fresh) { Task { try? await fetch(art, to: Self.cover(id)) } }
         }
         persist()
     }
@@ -150,8 +148,8 @@ struct Failure: Identifiable { let book: Item; let tracks: [Item]; let message: 
         progress = [:]; active = [:]; failed = [:]
     }
     // Carries on downloads that hadn't finished when Shelf was last closed.
-    func resume(plex: Plex) {
-        for p in pending.values where saved[p.book.id] == nil { start(p.book, tracks: p.tracks, plex: plex, kbps: p.kbps) }
+    func resume(server: any BookServer) {
+        for p in pending.values where saved[p.book.id] == nil { start(p.book, tracks: p.tracks, server: server, kbps: p.kbps) }
     }
     private func persistPending() {
         try? FileManager.default.createDirectory(at: Self.root, withIntermediateDirectories: true)
@@ -269,7 +267,7 @@ final class Fetcher: NSObject, URLSessionDataDelegate, URLSessionDownloadDelegat
 
     // Tries up to four times, continuing the partial file each time. Moving to the background session, or
     // waiting for Shelf to be opened again, doesn't use up a try.
-    func download(_ make: @MainActor () -> URLRequest, to dest: URL, estimate: Int64 = 0, beforeRetry: @MainActor (Int) async -> Void, progress: @escaping (Double) -> Void) async throws {
+    func download(_ make: @MainActor () throws -> URLRequest, to dest: URL, estimate: Int64 = 0, beforeRetry: @MainActor (Int) async -> Void, progress: @escaping (Double) -> Void) async throws {
         let part = dest.appendingPathExtension("part")
         var last: Error = URLError(.unknown)
         var attempt = 0
@@ -279,8 +277,8 @@ final class Fetcher: NSObject, URLSessionDataDelegate, URLSessionDownloadDelegat
             else if refresh { await beforeRetry(1) }
             refresh = false
             do {
-                if isBackground { try await later(await make(), dest, part, estimate, progress) }
-                else { try await once(await make(), dest, part, estimate, progress) }
+                if isBackground { try await later(try await make(), dest, part, estimate, progress) }
+                else { try await once(try await make(), dest, part, estimate, progress) }
                 return
             } catch is Handoff {
                 refresh = true
@@ -290,7 +288,7 @@ final class Fetcher: NSObject, URLSessionDataDelegate, URLSessionDownloadDelegat
                 refresh = true
             } catch {
                 if (error as? URLError)?.code == .cancelled || Task.isCancelled { throw error }
-                if let e = error as? PlexError, [401, 403, 404].contains(e.status) { throw error }
+                if let e = error as? ServerError, [401, 403, 404].contains(e.status) { throw error }
                 last = error
                 attempt += 1
             }
@@ -366,7 +364,7 @@ final class Fetcher: NSObject, URLSessionDataDelegate, URLSessionDownloadDelegat
             if total > 0 && total == job.offset { job.complete = true } else { try? FileManager.default.removeItem(at: job.part); job.failure = URLError(.resourceUnavailable) }
             return completionHandler(.cancel)
         default:
-            job.failure = PlexError(status: http.statusCode); return completionHandler(.cancel)
+            job.failure = ServerError(status: http.statusCode); return completionHandler(.cancel)
         }
         do {
             if !FileManager.default.fileExists(atPath: job.part.path) { FileManager.default.createFile(atPath: job.part.path, contents: nil) }
@@ -450,7 +448,7 @@ final class Fetcher: NSObject, URLSessionDataDelegate, URLSessionDownloadDelegat
                 try? fm.removeItem(at: dest)
                 try fm.moveItem(at: part, to: dest)
             case let status:
-                throw PlexError(status: status)
+                throw ServerError(status: status)
             }
         } catch {
             lock.lock(); failures[downloadTask.taskIdentifier] = error; lock.unlock()
