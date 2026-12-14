@@ -7,9 +7,9 @@ enum Sound {
     static var level = false
     static var auto: Float = 1   // current leveling gain
 
-    static func attach(to item: AVPlayerItem) async {
-        boost = max(Prefs.d.float(forKey: "boost"), 1)
-        level = Prefs.d.bool(forKey: "level")
+    static func attach(to item: AVPlayerItem, boost amount: Float, level even: Bool) async {
+        boost = max(amount, 1)
+        level = even
         auto = 1
         guard boost > 1 || level, let track = try? await item.asset.loadTracks(withMediaType: .audio).first else { return }
         var callbacks = MTAudioProcessingTapCallbacks(version: kMTAudioProcessingTapCallbacksVersion_0, clientInfo: nil,

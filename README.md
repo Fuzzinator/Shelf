@@ -40,6 +40,8 @@ phone and your server.
 ### Listening
 - Remembers where you stopped in every book
 - Speed from 0.8× to 2×, and you pick how far the skip buttons jump
+- Bookmarks with notes: save a spot, write down why, and jump back to it
+- Any book can have its own speed, skip times, rewind and sound settings
 - Backs up a few seconds when you hit play after a pause
 - Sleep timer, AirPlay, lock screen controls
 - Car mode: giant buttons, dark screen, screen stays on
@@ -210,6 +212,7 @@ It's all SwiftUI, with no third-party packages.
 | `Plex.swift` | Sign in, servers, libraries, and all the Plex API calls |
 | `Player.swift` | Playback, saved positions, sleep timer, auto-downloading |
 | `Sound.swift` | Volume boost and leveling |
+| `Notes.swift` | Bookmarks, notes and per-book playback settings |
 | `Sync.swift` | Keeping progress in sync with Plex |
 | `Intents.swift` | Siri and Shortcuts: the actions, the book list Siri searches, and the phrases |
 | `Storage.swift` | Download sizes, free space, and clearing finished books |

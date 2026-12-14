@@ -11,7 +11,15 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     var time = 0.0
     var length = 0.0
     var playing = false
-    var speed = Prefs.d.float(forKey: "speed")
+    var defaultSpeed = Prefs.d.float(forKey: "speed")
+    var bookPrefs: [String: BookPrefs] = Player.stored("bookPrefs")
+    var bookmarks: [String: [PinnedSpot]] = Player.stored("bookmarks")
+    // What applies to the loaded book: its own setting if it has one, otherwise the one in Settings.
+    private var own: BookPrefs? { book.flatMap { bookPrefs[$0.id] } }
+    var speed: Float { own?.speed ?? defaultSpeed }
+    var skipBack: Int { own?.skipBack ?? Prefs.d.integer(forKey: "skipBack") }
+    var skipForward: Int { own?.skipForward ?? Prefs.d.integer(forKey: "skipForward") }
+    private var rewind: Int { own?.rewind ?? Prefs.d.integer(forKey: "rewind") }
     var notice: String?
     private var paused = false
     var queue: [Item] = []
@@ -46,7 +54,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
 
     init() {
         Prefs.register()
-        speed = Prefs.d.float(forKey: "speed")
+        defaultSpeed = Prefs.d.float(forKey: "speed")
         Net.shared.changed = { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, self.playing, let id = self.book?.id, self.tracks.indices.contains(self.index),
@@ -77,16 +85,16 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         c.pauseCommand.addTarget { [weak self] _ in MainActor.assumeIsolated { self?.pause() }; return .success }
         c.togglePlayPauseCommand.addTarget { [weak self] _ in MainActor.assumeIsolated { self?.toggle() }; return .success }
         c.skipBackwardCommand.preferredIntervals = [15]
-        c.skipBackwardCommand.addTarget { [weak self] _ in MainActor.assumeIsolated { self?.skip(-Double(Prefs.d.integer(forKey: "skipBack"))) }; return .success }
+        c.skipBackwardCommand.addTarget { [weak self] _ in MainActor.assumeIsolated { if let self { self.skip(-Double(self.skipBack)) } }; return .success }
         c.skipForwardCommand.preferredIntervals = [30]
-        c.skipForwardCommand.addTarget { [weak self] _ in MainActor.assumeIsolated { self?.skip(Double(Prefs.d.integer(forKey: "skipForward"))) }; return .success }
+        c.skipForwardCommand.addTarget { [weak self] _ in MainActor.assumeIsolated { if let self { self.skip(Double(self.skipForward)) } }; return .success }
         c.changePlaybackPositionCommand.addTarget { [weak self] e in
             if let e = e as? MPChangePlaybackPositionCommandEvent { MainActor.assumeIsolated { self?.seek(e.positionTime) } }
             return .success
         }
     }
 
-    func play(_ b: Item, tracks fresh: [Item], plex p: Plex, at i: Int? = nil) {
+    func play(_ b: Item, tracks fresh: [Item], plex p: Plex, at i: Int? = nil, from start: Double = 0) {
         guard !fresh.isEmpty else { return }
         // For a downloaded book, use the track list saved with the download, so the files on the phone are always found
         // even if the server has renumbered its tracks since.
@@ -97,7 +105,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         queue = []; setFinished(b.id, false)
         plex = p; book = b; tracks = t; artwork = nil
         let mark = marks[b.id]
-        load(min(i ?? mark?.track ?? 0, t.count - 1), at: i == nil ? mark?.seconds ?? 0 : 0)
+        load(min(i ?? mark?.track ?? 0, t.count - 1), at: i == nil ? mark?.seconds ?? 0 : start)
         if switching { remember(started: true) }
         resume()
         save()
@@ -135,8 +143,9 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         }
         let item = AVPlayerItem(url: source)
         item.audioTimePitchAlgorithm = .timeDomain
-        item.allowedAudioSpatializationFormats = Prefs.d.bool(forKey: "spatial") ? .monoStereoAndMultichannel : []
-        Task { await Sound.attach(to: item) }
+        item.allowedAudioSpatializationFormats = own?.spatial ?? Prefs.d.bool(forKey: "spatial") ? .monoStereoAndMultichannel : []
+        let boost = own?.boost ?? Prefs.d.double(forKey: "boost"), level = own?.level ?? Prefs.d.bool(forKey: "level")
+        Task { await Sound.attach(to: item, boost: Float(boost), level: level) }
         av.replaceCurrentItem(with: item)
         generation += 1; seeking = false
         seek(seconds)
@@ -145,7 +154,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     func resume() {
         if av.currentItem == nil || av.currentItem?.status == .failed { load(index, at: time) }   // recover a broken stream
         guard av.currentItem != nil else { return }
-        if paused { seek(max(time - Double(Prefs.d.integer(forKey: "rewind")), 0)); paused = false }
+        if paused { seek(max(time - Double(rewind), 0)); paused = false }
         try? AVAudioSession.sharedInstance().setActive(true)
         av.rate = speed; playing = true; nowPlaying()
     }
@@ -171,7 +180,15 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
             }
         }
     }
-    func setSpeed(_ s: Float) { speed = s; Prefs.d.set(s, forKey: "speed"); if playing { av.rate = s }; nowPlaying() }
+    // Changing speed in the player sticks to that book. The default is set in Settings.
+    func setSpeed(_ s: Float) {
+        guard let id = book?.id else { return setDefaultSpeed(s) }
+        var p = bookPrefs[id] ?? BookPrefs()
+        p.speed = s
+        setPrefs(p, for: id)
+    }
+    func setDefaultSpeed(_ s: Float) { defaultSpeed = s; Prefs.d.set(s, forKey: "speed"); applySpeed() }
+    func applySpeed() { if playing { av.rate = speed }; nowPlaying() }
     func stop() { if book != nil { pause() }; av.replaceCurrentItem(with: nil); book = nil }
 
     private func tick(_ s: Double) {
@@ -232,13 +249,15 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     func loadSaved() {
         marks = UserDefaults.standard.data(forKey: Scope.key("marks")).flatMap { try? JSONDecoder().decode([String: Bookmark].self, from: $0) } ?? [:]
         finishedIDs = Set(Prefs.d.stringArray(forKey: Scope.key("finished")) ?? [])
+        bookmarks = Player.stored("bookmarks")
+        bookPrefs = Player.stored("bookPrefs")
         queue = []
     }
     private func nowPlaying() {
         guard let book, tracks.indices.contains(index) else { return }
         let c = MPRemoteCommandCenter.shared()
-        c.skipBackwardCommand.preferredIntervals = [NSNumber(value: Prefs.d.integer(forKey: "skipBack"))]
-        c.skipForwardCommand.preferredIntervals = [NSNumber(value: Prefs.d.integer(forKey: "skipForward"))]
+        c.skipBackwardCommand.preferredIntervals = [NSNumber(value: skipBack)]
+        c.skipForwardCommand.preferredIntervals = [NSNumber(value: skipForward)]
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: book.folder == nil ? tracks[index].label(index + 1) : tracks[index].title, MPMediaItemPropertyAlbumTitle: book.title,
             MPMediaItemPropertyArtist: book.author, MPMediaItemPropertyPlaybackDuration: length,

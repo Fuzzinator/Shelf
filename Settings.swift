@@ -127,9 +127,10 @@ struct SettingsView: View {
         .confirmationDialog("Sign out", isPresented: $signingOut, titleVisibility: .visible) {
             Button("Sign out", role: .destructive) {
                 player.stop(); downloads.removeAll(); player.marks = [:]; player.persist()
+                player.bookmarks = [:]; player.bookPrefs = [:]; player.persistBookData()
                 plex.signOut()
             }
-        } message: { Text("This also removes downloads and saved positions from this phone.") }
+        } message: { Text("This also removes downloads, saved positions, bookmarks and per-book settings from this phone.") }
     }
 }
 
@@ -167,13 +168,13 @@ struct PlaybackSettings: View {
     var body: some View {
         Form {
             Section {
-                Picker("Speed", selection: Binding(get: { player.speed }, set: { player.setSpeed($0) })) {
-                    ForEach([0.8, 1, 1.15, 1.25, 1.5, 1.75, 2] as [Float], id: \.self) { Text("\($0.formatted())×").tag($0) }
+                Picker("Speed", selection: Binding(get: { player.defaultSpeed }, set: { player.setDefaultSpeed($0) })) {
+                    ForEach(speedChoices, id: \.self) { Text("\($0.formatted())×").tag($0) }
                 }.accentRefresh()
                 Picker("Skip back", selection: $back) { ForEach([10, 15, 30, 45, 60], id: \.self) { Text("\($0) s").tag($0) } }.accentRefresh()
                 Picker("Skip forward", selection: $forward) { ForEach([10, 15, 30, 45, 60], id: \.self) { Text("\($0) s").tag($0) } }.accentRefresh()
                 Picker("Rewind after pausing", selection: $rewind) { ForEach([0, 5, 10, 30], id: \.self) { Text($0 == 0 ? "Off" : "\($0) s").tag($0) } }.accentRefresh()
-            } footer: { Text("Rewinding a little after a pause helps you pick the story back up.") }
+            } footer: { Text("These are the defaults. A book with its own playback settings keeps them. Rewinding a little after a pause helps you pick the story back up.") }
             Section {
                 Toggle("Sync progress with Plex", isOn: $sync)
                 Picker("Count as finished with", selection: $finishMinutes) {

@@ -143,8 +143,12 @@ extension Player {
             guard time > 5 else { return }
             if let last = log.first, last.track == index, abs(last.seconds - time) < 20 { return }
         }
-        let spots = Array(([Spot(track: index, seconds: time, date: Date(), started: started ? true : nil)] + log).prefix(50))
-        Prefs.d.set(try? JSONEncoder().encode(spots), forKey: Scope.key("log-" + id))
+        record(Spot(track: index, seconds: time, date: Date(), started: started ? true : nil), for: id)
+    }
+    // Adds to any book's log, loaded or not.
+    func record(_ spot: Spot, for id: String) {
+        let old = Prefs.d.data(forKey: Scope.key("log-" + id)).flatMap { try? JSONDecoder().decode([Spot].self, from: $0) } ?? []
+        Prefs.d.set(try? JSONEncoder().encode(Array(([spot] + old).prefix(50))), forKey: Scope.key("log-" + id))
     }
 }
 
@@ -179,9 +183,9 @@ struct LogView: View {
 struct CarMode: View {
     @Environment(Player.self) private var player
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("skipBack") private var back = 15
-    @AppStorage("skipForward") private var forward = 30
+    @State private var saved = false
     var body: some View {
+        let back = player.skipBack, forward = player.skipForward
         VStack(spacing: 20) {
             Text(player.book?.title ?? "").font(.title.bold()).multilineTextAlignment(.center).lineLimit(3)
             big(player.playing ? "pause.fill" : "play.fill") { player.toggle() }
@@ -189,6 +193,12 @@ struct CarMode: View {
                 big("gobackward.\(back)") { player.remember(); player.skip(-Double(back)) }
                 big("goforward.\(forward)") { player.remember(); player.skip(Double(forward)) }
             }
+            // One tap, no typing: add the note later.
+            Button(saved ? "Bookmarked" : "Bookmark", systemImage: saved ? "bookmark.fill" : "bookmark") {
+                guard player.addBookmark() != nil else { return }
+                saved = true
+                Task { try? await Task.sleep(for: .seconds(2)); saved = false }
+            }.font(.title2).buttonStyle(.bordered).controlSize(.large)
             Button("Exit car mode") { dismiss() }.font(.title2).padding()
         }
         .padding().preferredColorScheme(.dark)

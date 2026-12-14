@@ -132,8 +132,7 @@ struct SkipBackIntent: AppIntent {
     static let title: LocalizedStringResource = "Skip Back"
     static let description = IntentDescription("Goes back by your skip back time.")
     @MainActor func perform() async throws -> some IntentResult {
-        let seconds = Prefs.d.object(forKey: "skipBack") as? Int ?? 15
-        Services.player.skip(-Double(seconds))
+        Services.player.skip(-Double(Services.player.skipBack))
         return .result()
     }
 }
@@ -142,8 +141,7 @@ struct SkipForwardIntent: AppIntent {
     static let title: LocalizedStringResource = "Skip Forward"
     static let description = IntentDescription("Goes forward by your skip forward time.")
     @MainActor func perform() async throws -> some IntentResult {
-        let seconds = Prefs.d.object(forKey: "skipForward") as? Int ?? 30
-        Services.player.skip(Double(seconds))
+        Services.player.skip(Double(Services.player.skipForward))
         return .result()
     }
 }

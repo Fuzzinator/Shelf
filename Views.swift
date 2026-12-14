@@ -322,6 +322,9 @@ struct BookView: View {
                         .buttonStyle(.borderless).disabled(tracks.isEmpty)
                     if let e = downloads.error { Text(e).foregroundStyle(.red) }
                 }
+                if let count = player.bookmarks[book.id]?.count {
+                    Button("Bookmarks (\(count))", systemImage: "bookmark") { sheet = "bookmarks" }.buttonStyle(.borderless)
+                }
                 if let s = info?.summary ?? current.summary, !s.isEmpty { Text(rich(s)).font(.system(.callout, design: .serif)).lineSpacing(3).multilineTextAlignment(.leading) }
                 if let error { Text(error).foregroundStyle(.red) }
             }
@@ -363,11 +366,11 @@ struct NowPlayingView: View {
     @Environment(Player.self) private var player
     @State private var drag: Double?
     @State private var panel: String?
-    @AppStorage("skipBack") private var back = 15
-    @AppStorage("skipForward") private var forward = 30
+    @State private var noting: PinnedSpot?
 
     var body: some View {
         if let book = player.book, player.tracks.indices.contains(player.index) {
+            let back = player.skipBack, forward = player.skipForward
             VStack(spacing: 22) {
                 Spacer()
                 Cover(book: book).frame(maxWidth: 340)
@@ -390,13 +393,17 @@ struct NowPlayingView: View {
                     control("goforward.\(forward)", "Forward \(forward) seconds") { player.skip(Double(forward)) }
                     control("forward.end.fill", "Next chapter") { player.remember(); player.load(player.index + 1) }
                 }
+                // Saves the spot the moment you tap, so typing the note doesn't move it.
+                Button("Bookmark", systemImage: "bookmark") { noting = player.addBookmark() }.buttonStyle(.bordered)
                 HStack {
                     Menu("\(player.speed.formatted())× speed") {
-                        ForEach([0.8, 1, 1.15, 1.25, 1.5, 1.75, 2] as [Float], id: \.self) { s in Button("\(s.formatted())×") { player.setSpeed(s) } }
+                        ForEach(speedChoices, id: \.self) { s in Button("\(s.formatted())×") { player.setSpeed(s) } }
                     }
                     Spacer()
                     AirPlayButton().frame(width: 40, height: 40)
                     Menu {
+                        Button("Bookmarks", systemImage: "bookmark") { panel = "bookmarks" }
+                        Button("Playback settings", systemImage: "slider.horizontal.3") { panel = "prefs" }
                         Button("Listening log", systemImage: "clock.arrow.circlepath") { panel = "log" }
                         Button("Car mode", systemImage: "car") { panel = "car" }
                     } label: { Image(systemName: "ellipsis.circle").font(.title2) }.accessibilityLabel("Options")
@@ -413,6 +420,9 @@ struct NowPlayingView: View {
             .overlay(alignment: .bottom) { Label(player.output, systemImage: "hifispeaker").font(.caption).foregroundStyle(.secondary).padding(.bottom, 8) }
             .padding(28)
             .sheet(isPresented: Binding(get: { panel == "log" }, set: { if !$0 { panel = nil } })) { LogView() }
+            .sheet(isPresented: Binding(get: { panel == "bookmarks" }, set: { if !$0 { panel = nil } })) { BookmarksView(book: book) }
+            .sheet(isPresented: Binding(get: { panel == "prefs" }, set: { if !$0 { panel = nil } })) { BookPrefsView(book: book) }
+            .sheet(item: $noting) { NoteEditor(spot: $0) }
             .fullScreenCover(isPresented: Binding(get: { panel == "car" }, set: { if !$0 { panel = nil } })) { CarMode() }
             .background { Cover(book: book).scaledToFill().blur(radius: 80).opacity(0.35).ignoresSafeArea() }
         }
