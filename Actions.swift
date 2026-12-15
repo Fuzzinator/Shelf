@@ -22,6 +22,10 @@ struct BookMenu: View {
     var body: some View {
         Button("Resume", systemImage: "play.fill") { run { player.play(book, tracks: $0, store: store) } }
         Button("Start from beginning", systemImage: "backward.end") { run { player.play(book, tracks: $0, store: store, at: 0) } }
+        let listed = ReadingList.shared.contains(book.id)
+        Button(listed ? "Remove from Reading List" : "Add to Reading List", systemImage: listed ? "text.badge.minus" : "text.badge.plus") {
+            if listed { ReadingList.shared.remove(book.id) } else { ReadingList.shared.add(book) }
+        }
         if downloads.saved[book.id] == nil {
             Button("Download", systemImage: "arrow.down.circle") { run { downloads.start(book, tracks: $0, server: store.server) } }
         } else {
@@ -63,7 +67,10 @@ struct BookMenu: View {
             if player.book?.id == book.id { player.stop() }
             // Marking a book you never played here doesn't count toward this year's stats.
             if !played { Stats.shared.unfinished(book.id) }
-            else if player.marks[book.id] != nil { Stats.shared.finished(book) }
+            else {
+                if player.marks[book.id] != nil { Stats.shared.finished(book) }
+                ReadingList.shared.finished(book)
+            }
             player.setFinished(book.id, played)
             try await store.server.setPlayed(played, book: book, tracks: tracks)
             if played { player.dismiss(book.id) } else { player.dismiss(book.id); player.setFinished(book.id, false) }

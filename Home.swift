@@ -255,7 +255,7 @@ struct HomeView: View {
     @AppStorage("coverSize") private var size = 150.0
     @State private var search = ""
     let reload: () async -> Void
-    private let names = ["Continue listening", "Recently added", "Recently released", "Finished"]
+    private let names = ["Continue listening", "Reading list", "Recently added", "Recently released", "Finished"]
 
     private func books(_ section: String) -> [Item] {
         let all = store.all(downloads)
@@ -265,6 +265,7 @@ struct HomeView: View {
                 .filter { !player.finished($0.book) }
                 .compactMap { store.known[$0.book.id] ?? (store.known.isEmpty || $0.book.folder != nil ? $0.book : nil) }
                 .filter { !offline || downloads.saved[$0.id] != nil }
+        case "Reading list": return ReadingList.shared.books(in: all)
         case "Recently added": return Array(all.sorted { ($0.addedAt ?? 0) > ($1.addedAt ?? 0) }.prefix(20))
         case "Recently released": return Array(all.sorted { ($0.originallyAvailableAt ?? "") > ($1.originallyAvailableAt ?? "") }.prefix(20))
         default: return all.filter { player.finished($0) }.sorted(by: byTitle)

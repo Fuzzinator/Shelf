@@ -109,7 +109,8 @@ struct LibraryView: View {
     @State private var search = ""
     @AppStorage("accent") private var accent = "Plum"
     @State private var resets = [0, 0, 0, 0]
-    @State private var tab = 0   // explicit, so rebuilding a tab can't bounce you to Home
+    @State private var tab = 0   // explicit, so rebuilding a tab can't bounce you to Home. 4 is Stats, on iPad.
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.scenePhase) private var phase
     @State private var sort = "Title"
     @State private var error: String?
@@ -133,8 +134,8 @@ struct LibraryView: View {
         store.collectionBooks = lists
         store.collectionNames = names
     }
-    var body: some View {
-        TabView(selection: $tab) {
+    private var tabs: some View {
+        TabView(selection: Binding(get: { tab == 4 ? 3 : tab }, set: { tab = $0 })) {
         HomeView(reload: load)
             .id(resets[0])
             .background(TabTap { resets[$0] += 1 })
@@ -165,10 +166,51 @@ struct LibraryView: View {
             .tabItem { Label("Settings", systemImage: "gearshape") }
             .tag(3)
         }
+    }
+    // The same four places as a sidebar, for wide screens.
+    private var sidebar: some View {
+        NavigationSplitView(columnVisibility: .constant(.all)) {
+            List(selection: Binding<Int?>(get: { tab }, set: { tab = $0 ?? 0 })) {
+                Section {
+                    Label("Home", systemImage: "house").tag(0)
+                    Label("Library", systemImage: "books.vertical").tag(1)
+                    Label("Collections", systemImage: "square.stack").tag(2)
+                }
+                Section {
+                    Label("Listening stats", systemImage: "chart.bar").tag(4)
+                    Label("Settings", systemImage: "gearshape").tag(3)
+                }
+            }
+            .navigationTitle("Shelf")
+            .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 300)
+            .safeAreaInset(edge: .bottom) { SidebarPlayer() }
+        } detail: {
+            switch tab {
+            case 1: LibraryTab(reload: load).id(resets[1])
+            case 2:
+                NavigationStack {
+                    BrowseView(title: "Collections", path: store.server.collectionsPath, showDownloads: true)
+                        .navigationDestination(for: Item.self) { BookView(book: $0) }
+                        .navigationDestination(for: BrowseRoute.self) { BrowseView(title: $0.title, path: $0.path) }
+                }.id("collections-\(store.server.libraryID)-\(resets[2])")
+            case 3:
+                NavigationStack {
+                    SettingsView()
+                        .navigationDestination(for: Item.self) { BookView(book: $0) }
+                        .navigationDestination(for: BrowseRoute.self) { BrowseView(title: $0.title, path: $0.path) }
+                }.id("settings-\(resets[3])")
+            case 4: NavigationStack { StatsView() }
+            default: HomeView(reload: load).id(resets[0])
+            }
+        }
+        .navigationSplitViewStyle(.balanced)
+    }
+    var body: some View {
+        Group { if sizeClass == .regular { sidebar } else { tabs } }
         .id(store.sourceID)   // a different library starts every tab fresh
         .onAppear { player.refresh() }
         .alert(player.notice ?? "", isPresented: Binding(get: { player.notice != nil }, set: { if !$0 { player.notice = nil } })) {}
-        .task(id: store.sourceID) { books = []; series = []; loading = true; await load() }
+        .task(id: store.sourceID) { ReadingList.shared.reload(); books = []; series = []; loading = true; await load() }
         .onChange(of: phase) {
             if phase == .active {
                 player.refresh()
@@ -260,6 +302,7 @@ struct LibraryView: View {
         store.remember(title: try? await store.server.libraries().first { $0.id == store.server.libraryID }?.title)
         await index(paths)
         await player.sync(store, books: books, force: true)
+        await ReadingList.shared.sync(store.server)
     }
 }
 
@@ -267,8 +310,24 @@ struct MiniPlayer: ViewModifier {
     @State private var showPlayer = false
     func body(content: Content) -> some View {
         content.safeAreaInset(edge: .bottom) { MiniPlayerBar { showPlayer = true } }
-        .sheet(isPresented: $showPlayer) { NowPlayingView().presentationDragIndicator(.visible) }
+            .modifier(PlayerPresentation(show: $showPlayer))
     }
+}
+struct PlayerPresentation: ViewModifier {
+    @Binding var show: Bool
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    func body(content: Content) -> some View {
+        content
+            .sheet(isPresented: Binding(get: { show && sizeClass != .regular }, set: { show = $0 })) {
+                NowPlayingView().presentationDragIndicator(.visible)
+            }
+            .fullScreenCover(isPresented: Binding(get: { show && sizeClass == .regular }, set: { show = $0 })) { NowPlayingView() }
+    }
+}
+// On iPad the mini player lives at the bottom of the sidebar.
+struct SidebarPlayer: View {
+    @State private var show = false
+    var body: some View { MiniPlayerBar { show = true }.padding(.bottom, 8).modifier(PlayerPresentation(show: $show)) }
 }
 
 // Its own view, so it redraws whenever playback changes, however playback was started.
@@ -304,12 +363,12 @@ struct BookView: View {
     @State private var chapters: [String: [Chapter]] = [:]
     @State private var error: String?
 
+    @Environment(\.horizontalSizeClass) private var sizeClass
     private var current: Item { store.known[book.id] ?? book }
     @State private var sheet: String?
 
-    var body: some View {
-        List {
-            VStack(spacing: 10) {
+    private var header: some View {
+        VStack(spacing: 10) {
                 Cover(book: current).frame(maxWidth: 240)
                 Text(current.title).font(.system(.title, design: .serif, weight: .bold))
                 Text(current.author).foregroundStyle(.secondary)
@@ -336,6 +395,10 @@ struct BookView: View {
                         .buttonStyle(.borderless).disabled(tracks.isEmpty)
                     if let e = downloads.error { Text(e).foregroundStyle(.red) }
                 }
+                let listed = ReadingList.shared.contains(book.id)
+                Button(listed ? "On your Reading List" : "Add to Reading List", systemImage: listed ? "checkmark.circle.fill" : "text.badge.plus") {
+                    if listed { ReadingList.shared.remove(book.id) } else { ReadingList.shared.add(current) }
+                }.buttonStyle(.borderless)
                 if let count = player.bookmarks[book.id]?.count {
                     Button("Bookmarks (\(count))", systemImage: "bookmark") { sheet = "bookmarks" }.buttonStyle(.borderless)
                 }
@@ -343,6 +406,8 @@ struct BookView: View {
                 if let error { Text(error).foregroundStyle(.red) }
             }
             .multilineTextAlignment(.center).frame(maxWidth: .infinity).listRowSeparator(.hidden)
+    }
+    @ViewBuilder private var trackRows: some View {
             ForEach(Array(tracks.enumerated()), id: \.element.id) { i, t in
                 if let list = chapters[t.id], list.count > 1 {
                     ForEach(Array(list.enumerated()), id: \.offset) { n, c in
@@ -365,8 +430,24 @@ struct BookView: View {
                 }.buttonStyle(.borderless)
                 }
             }
+    }
+
+    var body: some View {
+        Group {
+            if sizeClass == .regular {
+                HStack(alignment: .top, spacing: 0) {
+                    ScrollView { header.padding() }.frame(width: 400)
+                    Divider()
+                    List { trackRows }.listStyle(.plain)
+                }
+            } else {
+                List {
+                    header
+                    trackRows
+                }.listStyle(.plain)
+            }
         }
-        .listStyle(.plain).navigationBarTitleDisplayMode(.inline)
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             Menu { BookMenu(book: current, sheet: $sheet) }
             label: { Image(systemName: "ellipsis.circle") }.accessibilityLabel("More")
@@ -393,66 +474,33 @@ struct BookView: View {
 struct NowPlayingView: View {
     @Environment(LibraryStore.self) private var store
     @Environment(Player.self) private var player
+    @Environment(\.dismiss) private var dismiss
     @State private var drag: Double?
     @State private var panel: String?
     @State private var noting: PinnedSpot?
 
     var body: some View {
         if let book = player.book, player.tracks.indices.contains(player.index) {
-            let back = player.skipBack, forward = player.skipForward
-            let chapter = player.span, chapterLength = max(chapter.end - chapter.start, 0)
-            let elapsed = drag ?? min(max(player.time - chapter.start, 0), chapterLength)
-            VStack(spacing: 22) {
-                Spacer()
-                Cover(book: book).frame(maxWidth: 340)
-                VStack(spacing: 4) {
-                    Text(book.title).font(.system(.title2, design: .serif, weight: .bold))
-                    Button { panel = "chapters" } label: {
-                        HStack(spacing: 4) { Text(chapter.title); Image(systemName: "list.bullet").font(.caption) }
-                    }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityHint("Shows all chapters")
-                }.multilineTextAlignment(.center).lineLimit(2)
-                VStack {
-                    Slider(value: Binding(get: { elapsed }, set: { drag = $0 }), in: 0...max(chapterLength, 1)) { editing in
-                        if !editing, let d = drag { player.remember(); player.seek(chapter.start + min(d, max(chapterLength - 1, 0))); drag = nil }
-                    }
-                    HStack {
-                        Text(clock(elapsed)); Spacer(); Text("-" + clock(chapterLength - elapsed))
-                    }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                }
-                HStack(spacing: 28) {
-                    control("backward.end.fill", "Previous chapter") { player.previousChapter() }
-                    control("gobackward.\(back)", "Back \(back) seconds") { player.skip(-Double(back)) }
-                    control(player.playing ? "pause.circle.fill" : "play.circle.fill", "Play or pause", size: 68) { player.toggle() }
-                    control("goforward.\(forward)", "Forward \(forward) seconds") { player.skip(Double(forward)) }
-                    control("forward.end.fill", "Next chapter") { player.nextChapter() }
-                }
-                // Saves the spot the moment you tap, so typing the note doesn't move it.
-                Button("Bookmark", systemImage: "bookmark") { noting = player.addBookmark() }.buttonStyle(.bordered)
-                HStack {
-                    Menu("\(player.speed.formatted())× speed") {
-                        ForEach(speedChoices, id: \.self) { s in Button("\(s.formatted())×") { player.setSpeed(s) } }
-                    }
-                    Spacer()
-                    AirPlayButton().frame(width: 40, height: 40)
-                    Menu {
-                        Button("Bookmarks", systemImage: "bookmark") { panel = "bookmarks" }
-                        Button("Playback settings", systemImage: "slider.horizontal.3") { panel = "prefs" }
-                        Button("Listening log", systemImage: "clock.arrow.circlepath") { panel = "log" }
-                        Button("Car mode", systemImage: "car") { panel = "car" }
-                    } label: { Image(systemName: "ellipsis.circle").font(.title2) }.accessibilityLabel("Options")
-                    Spacer()
-                    Menu {
-                        ForEach([15, 30, 45, 60], id: \.self) { m in Button("\(m) minutes") { player.sleep(minutes: m) } }
-                        Button("End of chapter") { player.sleepAtEndOfChapter() }
-                        Button("Off") { player.sleep(minutes: 0) }
-                    } label: {
-                        Label(player.sleepAtChapterEnd ? "End of chapter" : player.sleepAt.map { "Until \($0.formatted(date: .omitted, time: .shortened))" } ?? "Sleep timer", systemImage: "moon.zzz")
+            GeometryReader { geo in
+                // Side by side on a wide screen: the cover on one side, everything else on the other.
+                let wide = geo.size.width > geo.size.height * 1.1
+                VStack(spacing: 0) {
+                    topBar
+                    if wide {
+                        HStack(spacing: 56) {
+                            Cover(book: book).frame(maxWidth: min(geo.size.height * 0.65, 440))
+                            controls(book).frame(maxWidth: 440)
+                        }.frame(maxHeight: .infinity)
+                    } else {
+                        Spacer(minLength: 8)
+                        Cover(book: book).frame(maxWidth: geo.size.width > 600 ? 460 : 340)
+                        Spacer(minLength: 16)
+                        controls(book)
+                        Spacer(minLength: 8)
                     }
                 }
-                Spacer()
+                .padding(.horizontal, 28).padding(.bottom, 16)
             }
-            .overlay(alignment: .bottom) { Label(player.output, systemImage: "hifispeaker").font(.caption).foregroundStyle(.secondary).padding(.bottom, 8) }
-            .padding(28)
             .sheet(isPresented: Binding(get: { panel == "chapters" }, set: { if !$0 { panel = nil } })) { ChapterList() }
             .sheet(isPresented: Binding(get: { panel == "log" }, set: { if !$0 { panel = nil } })) { LogView() }
             .sheet(isPresented: Binding(get: { panel == "bookmarks" }, set: { if !$0 { panel = nil } })) { BookmarksView(book: book) }
@@ -462,8 +510,107 @@ struct NowPlayingView: View {
             .background { Cover(book: book).scaledToFill().blur(radius: 80).opacity(0.35).ignoresSafeArea() }
         }
     }
-    private func control(_ icon: String, _ label: String, size: CGFloat = 26, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: icon).font(.system(size: size)) }.accessibilityLabel(label)
+
+    // Close on one side and the less-used things on the other, so the controls below stay few.
+    private var topBar: some View {
+        HStack {
+            Button { dismiss() } label: { Image(systemName: "chevron.down").font(.title3.weight(.semibold)).frame(width: 44, height: 44) }
+                .accessibilityLabel("Close")
+            Spacer()
+            Menu {
+                Button("Chapters", systemImage: "list.bullet") { panel = "chapters" }
+                Button("Bookmarks", systemImage: "bookmark") { panel = "bookmarks" }
+                Button("Playback settings", systemImage: "slider.horizontal.3") { panel = "prefs" }
+                Button("Listening log", systemImage: "clock.arrow.circlepath") { panel = "log" }
+                Button("Car mode", systemImage: "car") { panel = "car" }
+            } label: { Image(systemName: "ellipsis.circle").font(.title3).frame(width: 44, height: 44) }
+                .accessibilityLabel("Options")
+        }.foregroundStyle(.primary)
+    }
+
+    private func controls(_ book: Item) -> some View {
+        let chapter = player.span, chapterLength = max(chapter.end - chapter.start, 0)
+        let elapsed = drag ?? min(max(player.time - chapter.start, 0), chapterLength)
+        return VStack(spacing: 26) {
+            heading(book, chapter)
+            VStack(spacing: 4) {
+                Slider(value: Binding(get: { elapsed }, set: { drag = $0 }), in: 0...max(chapterLength, 1)) { editing in
+                    if !editing, let d = drag { player.remember(); player.seek(chapter.start + min(d, max(chapterLength - 1, 0))); drag = nil }
+                }
+                HStack {
+                    Text(clock(elapsed)); Spacer(); Text("-" + clock(chapterLength - elapsed))
+                }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            transport
+            extras
+            if showsRoute { Label(player.output, systemImage: "hifispeaker").font(.caption).foregroundStyle(.secondary) }
+        }
+    }
+
+    // The title, with the chapter below it. The arrows step between chapters and the name opens the list.
+    private func heading(_ book: Item, _ chapter: ChapterSpan) -> some View {
+        VStack(spacing: 8) {
+            Text(book.title).font(.system(.title2, design: .serif, weight: .bold)).lineLimit(2)
+            HStack(spacing: 6) {
+                Button { player.previousChapter() } label: { Image(systemName: "chevron.left").frame(width: 36, height: 36).contentShape(Rectangle()) }
+                    .accessibilityLabel("Previous chapter")
+                Button { panel = "chapters" } label: { Text(chapter.title).lineLimit(1) }
+                    .accessibilityHint("Shows all chapters")
+                Button { player.nextChapter() } label: { Image(systemName: "chevron.right").frame(width: 36, height: 36).contentShape(Rectangle()) }
+                    .accessibilityLabel("Next chapter")
+            }.font(.subheadline).foregroundStyle(.secondary).buttonStyle(.plain)
+        }.multilineTextAlignment(.center)
+    }
+
+    private var transport: some View {
+        let back = player.skipBack, forward = player.skipForward
+        return HStack(spacing: 48) {
+            control("gobackward.\(back)", "Back \(back) seconds", size: 32) { player.skip(-Double(back)) }
+            control(player.playing ? "pause.circle.fill" : "play.circle.fill", "Play or pause", size: 76) { player.toggle() }
+            control("goforward.\(forward)", "Forward \(forward) seconds", size: 32) { player.skip(Double(forward)) }
+        }
+    }
+
+    private var extras: some View {
+        HStack {
+            Menu {
+                ForEach(speedChoices, id: \.self) { s in Button("\(s.formatted())×") { player.setSpeed(s) } }
+            } label: {
+                Text("\(player.speed.formatted())×").font(.subheadline.weight(.semibold).monospacedDigit())
+                    .frame(minWidth: 56, minHeight: 34).background(.quaternary, in: Capsule())
+            }.accessibilityLabel("Speed")
+            Spacer()
+            Menu {
+                if player.sleepOn { Button(sleepSummary) {}.disabled(true) }
+                ForEach([15, 30, 45, 60], id: \.self) { m in Button("\(m) minutes") { player.sleep(minutes: m) } }
+                Button("End of chapter") { player.sleepAtEndOfChapter() }
+                if player.sleepOn { Button("Turn off", role: .destructive) { player.sleep(minutes: 0) } }
+            } label: {
+                Image(systemName: player.sleepOn ? "moon.zzz.fill" : "moon.zzz").font(.title3).frame(width: 44, height: 44)
+                    .foregroundStyle(player.sleepOn ? Color(UIColor.tintColor) : Color.primary)
+            }.accessibilityLabel("Sleep timer")
+            Spacer()
+            // Saves the spot the moment you tap, so typing the note doesn't move it.
+            Button { noting = player.addBookmark() } label: { Image(systemName: "bookmark").font(.title3).frame(width: 44, height: 44) }
+                .accessibilityLabel("Add bookmark")
+            Spacer()
+            AirPlayButton().frame(width: 44, height: 44)
+        }.foregroundStyle(.primary)
+    }
+
+    private var sleepSummary: String {
+        player.sleepAtChapterEnd ? "Stops at the end of the chapter"
+            : player.sleepAt.map { "Stops at \($0.formatted(date: .omitted, time: .shortened))" } ?? ""
+    }
+    // Only worth saying when sound isn't coming from the phone itself.
+    private var showsRoute: Bool {
+        let name = player.output.lowercased()
+        return !name.isEmpty && !["speaker", "receiver", "iphone", "ipad"].contains { name.contains($0) }
+    }
+    private func control(_ icon: String, _ label: String, size: CGFloat, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: icon).font(.system(size: size)) }
+            .foregroundStyle(size > 40 ? Color(UIColor.tintColor) : Color.primary)
+            .accessibilityLabel(label)
     }
 }
 

@@ -94,6 +94,10 @@ struct SettingsView: View {
                 NavigationLink { PlaybackSettings() } label: {
                     SettingLabel("Playback", symbol: "play.fill", color: .orange, detail: "\(back) s · \(forward) s")
                 }
+                NavigationLink { ReadingListSettings() } label: {
+                    SettingLabel("Reading list", symbol: "list.star", color: .brown,
+                                 detail: ReadingList.shared.ids.isEmpty ? nil : "\(ReadingList.shared.ids.count)")
+                }
                 NavigationLink { DownloadSettings() } label: {
                     SettingLabel("Downloads", symbol: "arrow.down.to.line", color: .blue, detail: downloads.saved.isEmpty ? nil : "\(downloads.saved.count)")
                 }
@@ -107,19 +111,8 @@ struct SettingsView: View {
                 }
             }
             Section {
-                ShortcutsLink()
-            } header: { Text("Siri & Shortcuts") } footer: {
-                Text("Try “Resume Shelf”, “Play Mistborn in Shelf”, “Pause Shelf”, or “Set a sleep timer in Shelf”. Each is also an action you can use in the Shortcuts app.")
-            }
-            Section {
-                HStack {
-                    Text("Book details in widgets"); Spacer()
-                    Text(SharedStore.folder == nil ? "Unavailable" : "On").foregroundStyle(.secondary)
-                }
-            } header: { Text("Widgets") } footer: {
-                Text(SharedStore.folder == nil
-                     ? "This install has no shared storage, so home screen and lock screen widgets only offer a Resume button. Live Activities still work."
-                     : "Add the Shelf widget to your Home Screen or Lock Screen to see your book and press play.")
+                NavigationLink { SiriSettings() } label: { SettingLabel("Siri & Shortcuts", symbol: "waveform", color: .purple) }
+                NavigationLink { WidgetSettings() } label: { SettingLabel("Lock Screen & Widgets", symbol: "square.grid.2x2.fill", color: .cyan) }
             }
             if store.isOwner {
                 Section {
@@ -143,9 +136,10 @@ struct SettingsView: View {
             Button("Sign out", role: .destructive) {
                 player.stop(); downloads.removeAll(); player.marks = [:]; player.persist()
                 player.bookmarks = [:]; player.bookPrefs = [:]; player.persistBookData()
+                ReadingList.shared.reset()
                 store.signOut()
             }
-        } message: { Text("This also removes downloads, saved positions, bookmarks and per-book settings from this phone.") }
+        } message: { Text("This also removes downloads, saved positions, bookmarks, your reading list and per-book settings from this phone.") }
     }
 }
 

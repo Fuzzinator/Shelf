@@ -116,6 +116,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         let switching = book?.id != b.id   // false when this book is already loaded (resuming from pause)
         if book != nil { save(); remember() }
         queue = []; setFinished(b.id, false)
+        ReadingList.shared.started(b)
         store = s; book = b; tracks = t; artwork = nil
         chapters = ChapterStore.load(b.id)
         Task {
@@ -322,7 +323,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         else if let book {
             playing = false; marks[book.id] = nil; persist(); setFinished(book.id, true)
             if sleepAtChapterEnd { sleep(minutes: 0) }
-            Stats.shared.stopped(); Stats.shared.finished(book)
+            Stats.shared.stopped(); Stats.shared.finished(book); ReadingList.shared.finished(book)
             NotificationCenter.default.post(name: .bookFinished, object: book.id)
             guard let next = queue.first, let store else { WidgetSync.shared.end(); return }
             let rest = Array(queue.dropFirst())
@@ -349,7 +350,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         let date = old.map { $0.track == index && abs($0.seconds - time) < 1 ? $0.date : Date() } ?? Date()
         marks[book.id] = Bookmark(book: book, track: index, seconds: time, progress: total > 0 ? min(done / total, 1) : 0, date: date, length: total)
         persist()
-        if finished(book) { Stats.shared.finished(book) }   // stopping in the closing credits counts
+        if finished(book) { Stats.shared.finished(book); ReadingList.shared.finished(book) }   // stopping in the closing credits counts
     }
     func persist() {
         UserDefaults.standard.set(try? JSONEncoder().encode(marks), forKey: Scope.key("marks"))

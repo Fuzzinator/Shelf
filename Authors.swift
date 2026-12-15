@@ -18,6 +18,7 @@ struct LibraryFilters: DynamicProperty {
         switch show {
         case "Downloaded": if downloads.saved[b.id] == nil { return false }
         case "Not in a collection": if store.collected.contains(b.id) { return false }
+        case "Reading list": if !ReadingList.shared.contains(b.id) { return false }
         default: break
         }
         // Matching is only offered to the server's owner, since only they can fix it.
@@ -38,7 +39,7 @@ struct FilterPickers: View {
     private var filters = LibraryFilters()
     var body: some View {
         Picker("Progress", selection: filters.$progress) { ForEach(["All", "In progress", "Not started", "Unfinished", "Finished"], id: \.self) { Text($0) } }
-        Picker("Show", selection: filters.$show) { ForEach(["All", "Downloaded", "Not in a collection"], id: \.self) { Text($0) } }
+        Picker("Show", selection: filters.$show) { ForEach(["All", "Reading list", "Downloaded", "Not in a collection"], id: \.self) { Text($0) } }
         if store.isOwner {
             Picker("Match", selection: filters.$match) { ForEach(["All", "Matched", "Unmatched"], id: \.self) { Text($0) } }
         }

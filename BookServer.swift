@@ -86,6 +86,12 @@ struct PlaybackUpdate {
     func report(_ update: PlaybackUpdate)
     func finishedPart(_ update: PlaybackUpdate)          // played one file to the end
     func setPlayed(_ played: Bool, book: Item, tracks: [Item]) async throws
+    // A reading list kept on the server, as ids in order. Only a server with somewhere to put one says yes.
+    var syncsReadingList: Bool { get }
+    func readingList() async throws -> [String]
+    func saveReadingList(_ ids: [String]) async throws
+    // Whether the server can hold this book on its list. Some, like a folder you play, can't, and stay on the phone.
+    func canKeepOnServer(_ id: String) -> Bool
 
     // Admin (optional)
     func fileInfo(_ id: String) async throws -> [(String, String)]
@@ -112,6 +118,10 @@ extension BookServer {
     var foldersPath: String? { nil }
     var canMakeSmallCopies: Bool { false }
     var canLockDetails: Bool { false }
+    var syncsReadingList: Bool { false }
+    func readingList() async throws -> [String] { [] }
+    func saveReadingList(_ ids: [String]) async throws {}
+    func canKeepOnServer(_ id: String) -> Bool { true }
     var hasCollectionCovers: Bool { false }
     var linkExpiry: Date? { nil }
     func renewLinks() async {}

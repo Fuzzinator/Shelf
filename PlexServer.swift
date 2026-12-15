@@ -377,6 +377,93 @@ struct Server: Decodable, Identifiable {
     private func itemURI(_ id: String) -> String {
         return "server://\(server ?? "")/com.plexapp.plugins.library/library/metadata/\(id)"
     }
+    // The reading list is an audio playlist of your own, one file from each book, since a Plex playlist holds
+    // files rather than whole books. The file's album says which book it stands for.
+    var syncsReadingList: Bool { true }
+    func canKeepOnServer(_ id: String) -> Bool { !id.isEmpty && id.allSatisfy(\.isNumber) }   // not a folder
+    private struct ListEntry { let item: String; let book: String }
+    private struct Playlists: Decodable { struct P: Decodable { let ratingKey: String; let title: String }; var Metadata: [P]? }
+    private struct Entries: Decodable {
+        struct E: Decodable {
+            struct Key: Decodable {
+                let value: String
+                init(from decoder: Decoder) throws {
+                    let c = try decoder.singleValueContainer()
+                    if let n = try? c.decode(Int.self) { value = String(n) } else { value = try c.decode(String.self) }
+                }
+            }
+            let playlistItemID: Key?
+            let parentRatingKey: String?
+        }
+        var Metadata: [E]?
+    }
+    // One list per library, named so it's clear in Plex which it is.
+    private func readingListTitle() async -> String {
+        let name = (try? await libraries().first { $0.id == library }?.title) ?? nil
+        return name.map { "Reading List · " + $0 } ?? "Reading List"
+    }
+    private func readingPlaylistID(_ title: String) async throws -> String? {
+        let reply: Box<Playlists> = try await get(url(base!, "/playlists", ["playlistType": "audio"], token: token))
+        return reply.MediaContainer.Metadata?.first { $0.title == title }?.ratingKey
+    }
+    private func readingEntries(_ playlist: String) async throws -> [ListEntry] {
+        let reply: Box<Entries> = try await get(url(base!, "/playlists/\(playlist)/items", token: token))
+        return (reply.MediaContainer.Metadata ?? []).compactMap { e in
+            guard let item = e.playlistItemID?.value, let book = e.parentRatingKey else { return nil }
+            return ListEntry(item: item, book: book)
+        }
+    }
+    func readingList() async throws -> [String] {
+        guard let playlist = try await readingPlaylistID(await readingListTitle()) else { return [] }
+        var seen: Set<String> = []
+        return try await readingEntries(playlist).map(\.book).filter { seen.insert($0).inserted }
+    }
+    // The first file of each book stands in for it.
+    private func markers(_ books: [String]) async -> [String] {
+        var found: [String] = []
+        for book in books {
+            if let first = try? await tracks(Item(ratingKey: book, title: "")).first { found.append(first.id) }
+        }
+        return found
+    }
+    func saveReadingList(_ ids: [String]) async throws {
+        let wanted = ids.filter(canKeepOnServer)
+        let title = await readingListTitle()
+        guard let playlist = try await readingPlaylistID(title) else {
+            let files = await markers(wanted)
+            if !files.isEmpty {
+                _ = try await data(url(base!, "/playlists", ["type": "audio", "title": title, "smart": "0", "uri": itemURI(files.joined(separator: ","))], token: token), method: "POST")
+            }
+            return
+        }
+        // Take off what's no longer wanted, and any second file standing in for the same book.
+        var seen: Set<String> = []
+        for entry in try await readingEntries(playlist) where !wanted.contains(entry.book) || !seen.insert(entry.book).inserted {
+            _ = try await data(url(base!, "/playlists/\(playlist)/items/\(entry.item)", token: token), method: "DELETE")
+        }
+        var entries = try await readingEntries(playlist)
+        let have = Set(entries.map(\.book))
+        let files = await markers(wanted.filter { !have.contains($0) })
+        if !files.isEmpty {
+            _ = try await data(url(base!, "/playlists/\(playlist)/items", ["uri": itemURI(files.joined(separator: ","))], token: token), method: "PUT")
+            entries = try await readingEntries(playlist)
+        }
+        // Then the order you put them in. If a move fails the books are all still there.
+        let byBook = Dictionary(entries.map { ($0.book, $0.item) }, uniquingKeysWith: { first, _ in first })
+        var current = entries.map(\.book)
+        let order = wanted.filter { byBook[$0] != nil }
+        var previous: String?
+        for (i, book) in order.enumerated() {
+            guard let item = byBook[book] else { continue }
+            if current.indices.contains(i), current[i] == book { previous = item; continue }
+            var query: [String: String] = [:]
+            if let previous { query["after"] = previous }
+            _ = try? await data(url(base!, "/playlists/\(playlist)/items/\(item)/move", query, token: token), method: "PUT")
+            current.removeAll { $0 == book }
+            current.insert(book, at: min(i, current.count))
+            previous = item
+        }
+    }
     func createCollection(_ name: String, books: [String]) async throws {
         _ = try await data(url(base!, "/library/collections",
             ["type": "9", "title": name, "smart": "0", "sectionId": library!, "uri": itemURI(books.joined(separator: ","))], token: token), method: "POST")

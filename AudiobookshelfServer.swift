@@ -361,6 +361,40 @@ import Observation
                  thumb: c.books?.lazy.compactMap { self.item($0, finished: false).thumb }.first, childCount: c.books?.count)
         }
     }
+    // The reading list is a playlist of your own. Playlists are private to each user, unlike collections.
+    var syncsReadingList: Bool { true }
+    private static let readingListName = "Reading List"
+    private func readingPlaylist() async throws -> (id: String, ids: [String])? {
+        struct Reply: Decodable {
+            struct Playlist: Decodable {
+                struct Entry: Decodable { let libraryItemId: String }
+                let id: String
+                let name: String
+                var items: [Entry]?
+            }
+            var results: [Playlist]?
+            var playlists: [Playlist]?
+        }
+        let reply: Reply = try await get("api/libraries/\(libraryID)/playlists")
+        guard let found = (reply.results ?? reply.playlists ?? []).first(where: { $0.name == Self.readingListName }) else { return nil }
+        return (found.id, (found.items ?? []).map(\.libraryItemId))
+    }
+    func readingList() async throws -> [String] { try await readingPlaylist()?.ids ?? [] }
+    func saveReadingList(_ ids: [String]) async throws {
+        func entries(_ list: [String]) -> [[String: String]] { list.map { ["libraryItemId": $0] } }
+        guard let current = try await readingPlaylist() else {
+            if !ids.isEmpty { try await call("POST", "api/playlists", json: ["libraryId": libraryID, "name": Self.readingListName, "items": entries(ids)]) }
+            return
+        }
+        let add = ids.filter { !current.ids.contains($0) }, remove = current.ids.filter { !ids.contains($0) }
+        // Adding first: a playlist that's emptied is deleted by the server.
+        if !add.isEmpty { try await call("POST", "api/playlists/\(current.id)/batch/add", json: ["items": entries(add)]) }
+        if !remove.isEmpty { try await call("POST", "api/playlists/\(current.id)/batch/remove", json: ["items": entries(remove)]) }
+        // The order you put them in. If the server doesn't take this, the books are still all there.
+        if ids.count > 1, (current.ids.filter { ids.contains($0) } + add) != ids {
+            _ = try? await call("PATCH", "api/playlists/\(current.id)", json: ["items": entries(ids)])
+        }
+    }
     func createCollection(_ name: String, books: [String]) async throws {
         try await call("POST", "api/collections", json: ["libraryId": libraryID, "name": name, "books": books])
     }

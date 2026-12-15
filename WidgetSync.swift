@@ -15,6 +15,8 @@ import WidgetKit
     private var loading: Set<String> = []
     private var ended: Set<String> = []   // activities on their way out
 
+    // A fresh start after the Live Activity was turned back on mid-playback.
+    func restart(_ player: Player) { wasPlaying = false; refresh(player) }
     func refresh(_ player: Player) {
         updateActivity(player)
         updateWidgets(player)
@@ -45,6 +47,10 @@ import WidgetKit
         enqueue { for a in old { await a.end(nil, dismissalPolicy: .immediate) } }
     }
     private func updateActivity(_ player: Player) {
+        guard Prefs.d.object(forKey: "liveActivity") as? Bool ?? true else {
+            if !activities.isEmpty { end() }
+            return
+        }
         guard let book = player.book, player.tracks.indices.contains(player.index) else { return }
         let chapter = player.span
         let speed = Double(max(player.speed, 0.1))
@@ -58,6 +64,7 @@ import WidgetKit
             cover: cover(book, player)?.small, tint: tint)
         let started = player.playing && (!wasPlaying || lastBook != book.id)
         wasPlaying = player.playing; lastBook = book.id
+        if !player.playing && !(Prefs.d.object(forKey: "liveActivityPaused") as? Bool ?? true) { return end() }
 
         let live = activities
         if live.isEmpty {
