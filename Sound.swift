@@ -7,6 +7,7 @@ enum Sound {
     static var level = false
     static var auto: Float = 1   // current leveling gain
 
+    @MainActor
     static func attach(to item: AVPlayerItem, boost amount: Float, level even: Bool) async {
         boost = max(amount, 1)
         level = even

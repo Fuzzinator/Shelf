@@ -161,6 +161,7 @@ struct SettingIcon: View {
 }
 
 struct PlaybackSettings: View {
+    @Environment(LibraryStore.self) private var store
     @Environment(Player.self) private var player
     @AppStorage("skipBack") private var back = 15
     @AppStorage("skipForward") private var forward = 30
