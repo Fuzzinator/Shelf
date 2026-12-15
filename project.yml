@@ -41,6 +41,7 @@ targets:
           NSAllowsLocalNetworking: true
         UIBackgroundModes: [audio]
         NSSupportsLiveActivities: true
+        NSMotionUsageDescription: Shelf notices a shake to extend the sleep timer.
         CFBundleShortVersionString: "1.1"
   ShelfWidgets:
     type: app-extension

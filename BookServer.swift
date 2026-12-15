@@ -75,6 +75,8 @@ struct PlaybackUpdate {
     // Audio and pictures
     func artURL(_ book: Item) -> URL?
     func streamURL(_ track: Item, kbps: Int) -> URL?     // kbps 0: the original file
+    // Chapters by track id, if the server knows them. Otherwise they're read from the files.
+    func chapters(_ book: Item, tracks: [Item]) async throws -> [String: [Chapter]]
     func prepareDownload(_ track: Item, kbps: Int) async throws
     func downloadRequest(_ track: Item, kbps: Int) throws -> URLRequest
 
@@ -116,6 +118,7 @@ extension BookServer {
     func collectionID(in path: String) -> String? { nil }
     func prepareDownload(_ track: Item, kbps: Int) async throws {}
     func finishedPart(_ update: PlaybackUpdate) {}
+    func chapters(_ book: Item, tracks: [Item]) async throws -> [String: [Chapter]] { [:] }
     func fileInfo(_ id: String) async throws -> [(String, String)] { throw UnsupportedError() }
     func save(_ details: AudibleBook, to id: String) async throws -> String? { throw UnsupportedError() }
     func unlock(_ id: String) async throws { throw UnsupportedError() }

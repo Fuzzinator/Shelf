@@ -94,6 +94,8 @@ struct Failure: Identifiable { let book: Item; let tracks: [Item]; let message: 
                 saved[book.id] = SavedBook(book: book, tracks: tracks, quality: kbps)
                 persist()
                 pending[book.id] = nil; persistPending()
+                // Get the chapters now, so they're there offline.
+                Task { await ChapterStore.fetch(book, tracks: tracks, server: server, network: true) }
             } catch {
                 if !Task.isCancelled {
                     pending[book.id] = nil; persistPending()

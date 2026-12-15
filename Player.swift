@@ -21,7 +21,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     var skipForward: Int { own?.skipForward ?? Prefs.d.integer(forKey: "skipForward") }
     private var rewind: Int { own?.rewind ?? Prefs.d.integer(forKey: "rewind") }
     var notice: String?
-    private var paused = false
+    var paused = false
     var queue: [Item] = []
     var removal: Item?
     var finishedIDs = Set(Prefs.d.stringArray(forKey: Scope.key("finished")) ?? [])
@@ -45,6 +45,12 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     private var seeking = false
     private var generation = 0
     var sleepAt: Date?
+    var sleepAtChapterEnd = false
+    var sleepMinutes = 0
+    var sleepSkips = 0   // chapter ends to let pass, after a shake
+    var chapters: [String: [Chapter]] = [:]   // the loaded book's, by track
+    private var lastChapter: (track: Int, number: Int)?   // nil after a seek, so jumping isn't taken for finishing a chapter
+    func setVolume(_ v: Float) { av.volume = v }
     var marks: [String: Bookmark] = (UserDefaults.standard.data(forKey: Scope.key("marks")))
         .flatMap { try? JSONDecoder().decode([String: Bookmark].self, from: $0) } ?? [:]
     private let av = AVPlayer()
@@ -93,7 +99,10 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         c.skipForwardCommand.preferredIntervals = [30]
         c.skipForwardCommand.addTarget { [weak self] _ in MainActor.assumeIsolated { if let self { self.skip(Double(self.skipForward)) } }; return .success }
         c.changePlaybackPositionCommand.addTarget { [weak self] e in
-            if let e = e as? MPChangePlaybackPositionCommandEvent { MainActor.assumeIsolated { self?.seek(e.positionTime) } }
+            // The lock screen's bar covers one chapter.
+            if let e = e as? MPChangePlaybackPositionCommandEvent { MainActor.assumeIsolated {
+                if let self { let c = self.span; self.seek(c.start + min(e.positionTime, max(c.end - c.start - 1, 0))) }
+            } }
             return .success
         }
     }
@@ -108,6 +117,14 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         if book != nil { save(); remember() }
         queue = []; setFinished(b.id, false)
         store = s; book = b; tracks = t; artwork = nil
+        chapters = ChapterStore.load(b.id)
+        Task {
+            let network = !Mode.offline && !Mode.lowData && (!Net.shared.expensive || Prefs.d.bool(forKey: "cellStream"))
+            let found = await ChapterStore.fetch(b, tracks: t, server: s.server, network: network)
+            guard book?.id == b.id, found != chapters else { return }
+            chapters = found; lastChapter = nil
+            nowPlaying()
+        }
         let mark = marks[b.id]
         load(min(i ?? mark?.track ?? 0, t.count - 1), at: i == nil ? mark?.seconds ?? 0 : start)
         if switching { remember(started: true) }
@@ -193,13 +210,17 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         if av.currentItem == nil || av.currentItem?.status == .failed { load(index, at: time) }   // recover a broken stream
         guard av.currentItem != nil else { return }
         pausedAt = nil
+        if let end = sleepAt, end <= Date() { sleepAt = nil }   // ran out while paused
         if paused { seek(max(time - Double(rewind), 0)); paused = false }
         try? AVAudioSession.sharedInstance().setActive(true)
         av.rate = speed; playing = true; nowPlaying()
+        updateShake()
     }
     func pause() {
         let was = playing
-        av.pause(); playing = false; paused = true; save()
+        av.pause(); av.volume = 1; playing = false; paused = true; save()
+        updateShake()
+        Stats.shared.stopped()
         // Only a real pause is news to the server. Reporting an old one would undo listening done elsewhere.
         if was { pausedAt = Date(); report(.paused) }
         nowPlaying()
@@ -208,7 +229,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     func skip(_ s: Double) { seek(min(max(time + s, 0), max(length - 1, 0))) }
     // Only one seek runs at a time; rapid scrubbing just moves the target.
     func seek(_ s: Double) {
-        time = s; target = s
+        time = s; target = s; lastChapter = nil
         if !seeking { chase() }
         nowPlaying()
     }
@@ -236,7 +257,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     func applySpeed() { if playing { av.rate = speed }; nowPlaying() }
     func stop() { if playing { pause() } else { save() }; unload() }
     // Lets go of the book without saving or reporting anything.
-    func unload() { av.replaceCurrentItem(with: nil); playing = false; pausedAt = nil; book = nil; WidgetSync.shared.end(); WidgetSync.shared.refresh(self) }
+    func unload() { av.replaceCurrentItem(with: nil); playing = false; pausedAt = nil; book = nil; updateShake(); WidgetSync.shared.end(); WidgetSync.shared.refresh(self) }
     // Moves the loaded, paused book to a newer place from the server. The stream reopens when you press play.
     func move(to i: Int, at seconds: Double) {
         guard !playing, tracks.indices.contains(i) else { return }
@@ -251,13 +272,28 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         guard playing, !seeking, s.isFinite else { return }
         if av.currentItem?.status == .failed { pause(); notice = "Playback stopped. Press play to retry."; return }
         time = s
+        Stats.shared.tick()
         if linkExpiring { renewLink(thenPlay: false) }
         ticks += 1
         if ticks % 20 == 0 { save() }                  // every 10 s, on the phone
         if ticks % 60 == 0 { report(.playing) }       // every 30 s, to the server
         if ticks % 60 == 30 { downloadNext() }         // every 30 s
-        if let end = sleepAt, Date() >= end { sleepAt = nil; pause() }
+        let number = span.number
+        if let last = lastChapter, last.track == index, last.number != number {
+            lastChapter = (index, number)
+            if sleepAtChapterEnd {
+                if sleepSkips > 0 { sleepSkips -= 1 } else { return fallAsleep() }
+            }
+            nowPlaying()
+        }
+        lastChapter = (index, number)
+        // The last 20 seconds of a timer fade out.
+        if let left = sleepRemaining {
+            if sleepAt != nil && left <= 0 { return fallAsleep() }
+            av.volume = Float(min(max(left / 20, 0.05), 1))
+        } else { av.volume = 1 }
     }
+    private func fallAsleep() { pause(); sleep(minutes: 0) }
     // Once you're near the end of a book, downloads the next one in its collection, if that's turned on.
     // On mobile data it waits for Wi‑Fi, unless downloading on mobile data is allowed and low data mode is off.
     private func downloadNext() {
@@ -278,9 +314,15 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     private func finished() {
         report(.stopped)
         if Prefs.d.bool(forKey: "syncProgress"), let now = snapshot(.stopped) { store?.server.finishedPart(now) }
-        if index + 1 < tracks.count { load(index + 1); save() }
+        if index + 1 < tracks.count {
+            load(index + 1); save()
+            // The end of a file is the end of a chapter too.
+            if sleepAtChapterEnd { if sleepSkips > 0 { sleepSkips -= 1 } else { fallAsleep() } }
+        }
         else if let book {
             playing = false; marks[book.id] = nil; persist(); setFinished(book.id, true)
+            if sleepAtChapterEnd { sleep(minutes: 0) }
+            Stats.shared.stopped(); Stats.shared.finished(book)
             NotificationCenter.default.post(name: .bookFinished, object: book.id)
             guard let next = queue.first, let store else { WidgetSync.shared.end(); return }
             let rest = Array(queue.dropFirst())
@@ -307,6 +349,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         let date = old.map { $0.track == index && abs($0.seconds - time) < 1 ? $0.date : Date() } ?? Date()
         marks[book.id] = Bookmark(book: book, track: index, seconds: time, progress: total > 0 ? min(done / total, 1) : 0, date: date, length: total)
         persist()
+        if finished(book) { Stats.shared.finished(book) }   // stopping in the closing credits counts
     }
     func persist() {
         UserDefaults.standard.set(try? JSONEncoder().encode(marks), forKey: Scope.key("marks"))
@@ -326,10 +369,11 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         let c = MPRemoteCommandCenter.shared()
         c.skipBackwardCommand.preferredIntervals = [NSNumber(value: skipBack)]
         c.skipForwardCommand.preferredIntervals = [NSNumber(value: skipForward)]
+        let chapter = span
         var info: [String: Any] = [
-            MPMediaItemPropertyTitle: book.folder == nil ? tracks[index].label(index + 1) : tracks[index].title, MPMediaItemPropertyAlbumTitle: book.title,
-            MPMediaItemPropertyArtist: book.author, MPMediaItemPropertyPlaybackDuration: length,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: time,
+            MPMediaItemPropertyTitle: chapter.title, MPMediaItemPropertyAlbumTitle: book.title,
+            MPMediaItemPropertyArtist: book.author, MPMediaItemPropertyPlaybackDuration: max(chapter.end - chapter.start, 0),
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: max(time - chapter.start, 0),
             MPNowPlayingInfoPropertyPlaybackRate: playing ? speed : 0]
         info[MPMediaItemPropertyArtwork] = artwork
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info

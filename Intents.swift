@@ -158,8 +158,8 @@ struct SleepTimerIntent: AppIntent {
     @Parameter(title: "Minutes", requestValueDialog: IntentDialog("How many minutes?")) var minutes: Int
     static var parameterSummary: some ParameterSummary { Summary("Set a sleep timer for \(\.$minutes) minutes") }
     @MainActor func perform() async throws -> some IntentResult & ProvidesDialog {
-        if minutes <= 0 { Services.player.sleepAt = nil; return .result(dialog: "Sleep timer off.") }
-        Services.player.sleepAt = Date() + Double(minutes * 60)
+        if minutes <= 0 { Services.player.sleep(minutes: 0); return .result(dialog: "Sleep timer off.") }
+        Services.player.sleep(minutes: minutes)
         return .result(dialog: "Sleep timer set for \(minutes) minutes.")
     }
 }

@@ -46,13 +46,13 @@ import WidgetKit
     }
     private func updateActivity(_ player: Player) {
         guard let book = player.book, player.tracks.indices.contains(player.index) else { return }
-        let track = player.tracks[player.index]
+        let chapter = player.span
         let speed = Double(max(player.speed, 0.1))
-        let length = max(player.length, 1), elapsed = min(max(player.time, 0), length)
+        let length = max(chapter.end - chapter.start, 1), elapsed = min(max(player.time - chapter.start, 0), length)
         let start = Date().addingTimeInterval(-elapsed / speed)
         let state = NowPlayingAttributes.ContentState(
             title: String(book.title.prefix(80)), author: String(book.author.prefix(60)),
-            chapter: String((book.folder == nil ? track.label(player.index + 1) : track.title).prefix(80)),
+            chapter: String(chapter.title.prefix(80)),
             playing: player.playing, start: start, end: start.addingTimeInterval(length / speed),
             elapsed: elapsed, length: length, back: player.skipBack, forward: player.skipForward,
             cover: cover(book, player)?.small, tint: tint)

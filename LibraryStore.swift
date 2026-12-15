@@ -22,6 +22,7 @@ import Observation
     var searchText: [String: String] = [:]
     var collected: Set<String> = []
     var collectionBooks: [[String]] = []   // each collection's books, in the collection's order
+    var collectionNames: [String] = []     // in the same order
     var revision = 0   // bumped after an edit so screens reload
     var known: [String: Item] = [:]   // books with their cleaned titles
     // Books skipped in Fix matches, kept per server. Held here, not in the screen, so every visit sees the same list.
@@ -72,7 +73,7 @@ import Observation
         server.use(s)
         UserDefaults.standard.set(s.server, forKey: "activeServer")
         skippedMatches = UserDefaults.standard.stringArray(forKey: Scope.key("skippedMatches")) ?? []
-        known = [:]; searchText = [:]; collected = []; collectionBooks = []; suggestions = []; authorNames = [:]
+        known = [:]; searchText = [:]; collected = []; collectionBooks = []; collectionNames = []; suggestions = []; authorNames = [:]
     }
     // Adds (or refreshes) an Audiobookshelf library after signing in. The caller switches to it.
     func add(_ library: Library, onAudiobookshelf id: String) -> Source? {

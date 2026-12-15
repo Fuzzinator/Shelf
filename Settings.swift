@@ -81,6 +81,9 @@ struct SettingsView: View {
                 }
             }
             Section {
+                NavigationLink { StatsView() } label: { SettingLabel("Listening stats", symbol: "chart.bar.fill", color: .red) }
+            }
+            Section {
                 Toggle(isOn: $offline) { SettingLabel("Offline mode", symbol: "icloud.slash.fill", color: .gray) }
                 Toggle(isOn: $lowData) { SettingLabel("Low data mode", symbol: "arrow.down.circle.fill", color: .green) }
             } header: { Text("Connection") } footer: {
@@ -178,6 +181,7 @@ struct PlaybackSettings: View {
     @AppStorage("rewind") private var rewind = 0
     @AppStorage("syncProgress") private var sync = true
     @AppStorage("finishMinutes") private var finishMinutes = 3
+    @AppStorage("shakeSleep") private var shake = true
     var body: some View {
         Form {
             Section {
@@ -188,6 +192,9 @@ struct PlaybackSettings: View {
                 Picker("Skip forward", selection: $forward) { ForEach([10, 15, 30, 45, 60], id: \.self) { Text("\($0) s").tag($0) } }.accentRefresh()
                 Picker("Rewind after pausing", selection: $rewind) { ForEach([0, 5, 10, 30], id: \.self) { Text($0 == 0 ? "Off" : "\($0) s").tag($0) } }.accentRefresh()
             } footer: { Text("These are the defaults. A book with its own playback settings keeps them. Rewinding a little after a pause helps you pick the story back up.") }
+            Section {
+                Toggle("Shake to extend", isOn: $shake).onChange(of: shake) { player.updateShake() }
+            } header: { Text("Sleep timer") } footer: { Text("Shake your phone in the last minute to start the timer over, or to hear one more chapter.") }
             Section {
                 Toggle("Sync progress with \(store.server.kind.name)", isOn: $sync)
                 Picker("Count as finished with", selection: $finishMinutes) {

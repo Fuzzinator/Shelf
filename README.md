@@ -44,9 +44,12 @@ phone and your server.
 - Bookmarks with notes: save a spot, write down why, and jump back to it
 - Any book can have its own speed, skip times, rewind and sound settings
 - Backs up a few seconds when you hit play after a pause
-- Sleep timer, AirPlay, lock screen controls
+- Chapters inside M4B files, with a chapter list
+- Sleep timer by minutes or end of chapter, with a fade out and shake to extend
+- AirPlay, lock screen controls
 - Live Activity on the lock screen and Dynamic Island, plus home screen and lock screen widgets
 - Car mode: giant buttons, dark screen, screen stays on
+- Listening stats: time per day, streaks, books finished this year and time left in each series
 - A listening log, so if you skip somewhere by accident you can get back
 - Up Next queue
 - Siri and Shortcuts: "Resume Shelf", "Play Mistborn in Shelf", "Pause Shelf", sleep timer, skip back and forward
@@ -217,6 +220,8 @@ It's all SwiftUI, with no third-party packages.
 | `LibraryStore.swift` | The library in use, and which server type answers for it |
 | `Models.swift`, `LocalEdits.swift` | Books and files as the app sees them, and changes kept only on the phone |
 | `Player.swift` | Playback, saved positions, sleep timer, auto-downloading |
+| `Chapters.swift`, `Sleep.swift` | Chapters and the sleep timer |
+| `Stats.swift` | Listening time, streaks and series progress |
 | `Sound.swift` | Volume boost and leveling |
 | `Notes.swift` | Bookmarks, notes and per-book playback settings |
 | `Sync.swift` | Keeping progress in sync with Plex |

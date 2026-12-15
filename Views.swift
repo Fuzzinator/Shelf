@@ -119,16 +119,19 @@ struct LibraryView: View {
         var text = paths.mapValues { $0.first?.file ?? "" }
         var members: Set<String> = []
         var lists: [[String]] = []
+        var names: [String] = []
         for c in (try? await store.server.browse(store.server.collectionsPath)) ?? [] {
             var list: [String] = []
             for n in (try? await store.server.browse(c.key)) ?? [] {
                 if let id = n.ratingKey { text[id, default: ""] += " " + c.title; members.insert(id); list.append(id) }
             }
             lists.append(list)
+            names.append(c.title)
         }
         store.searchText = text
         store.collected = members
         store.collectionBooks = lists
+        store.collectionNames = names
     }
     var body: some View {
         TabView(selection: $tab) {
@@ -298,6 +301,7 @@ struct BookView: View {
     let book: Item
     @State private var tracks: [Item] = []
     @State private var info: Item?
+    @State private var chapters: [String: [Chapter]] = [:]
     @State private var error: String?
 
     private var current: Item { store.known[book.id] ?? book }
@@ -340,6 +344,15 @@ struct BookView: View {
             }
             .multilineTextAlignment(.center).frame(maxWidth: .infinity).listRowSeparator(.hidden)
             ForEach(Array(tracks.enumerated()), id: \.element.id) { i, t in
+                if let list = chapters[t.id], list.count > 1 {
+                    ForEach(Array(list.enumerated()), id: \.offset) { n, c in
+                        ChapterRow(chapter: c, number: n, length: chapterLength(list, n, in: t),
+                                   current: player.book?.id == book.id && player.index == i && player.span.number == n) {
+                            if player.book?.id == book.id { player.jump(to: i, at: c.start) }
+                            else { player.play(current, tracks: tracks, store: store, at: i, from: c.start) }
+                        }
+                    }
+                } else {
                 HStack {
                 Button { player.play(current, tracks: tracks, store: store, at: i) } label: {
                     HStack {
@@ -350,6 +363,7 @@ struct BookView: View {
                 }
                     if store.isOwner { Button { inspecting = t } label: { Image(systemName: "info.circle") }.accessibilityLabel("File info") }
                 }.buttonStyle(.borderless)
+                }
             }
         }
         .listStyle(.plain).navigationBarTitleDisplayMode(.inline)
@@ -364,9 +378,14 @@ struct BookView: View {
                 Task { info = try? await store.server.details(book.id) }
                 Task { if let fresh = try? await store.server.tracks(book) { await player.adopt(book, tracks: fresh, server: store.server) } }
             }
-            if let local = downloads.saved[book.id] { tracks = local.tracks; return }
-            do { tracks = try await store.server.tracks(book) }
-            catch { self.error = "Couldn’t load chapters. Go back and try again." }
+            if let local = downloads.saved[book.id] { tracks = local.tracks }
+            else {
+                do { tracks = try await store.server.tracks(book) }
+                catch { self.error = "Couldn’t load chapters. Go back and try again." }
+            }
+            chapters = ChapterStore.load(book.id)
+            chapters = await ChapterStore.fetch(book, tracks: tracks, server: store.server,
+                                                network: !Mode.offline && !Mode.lowData && !Net.shared.expensive)
         }
     }
 }
@@ -381,27 +400,31 @@ struct NowPlayingView: View {
     var body: some View {
         if let book = player.book, player.tracks.indices.contains(player.index) {
             let back = player.skipBack, forward = player.skipForward
+            let chapter = player.span, chapterLength = max(chapter.end - chapter.start, 0)
+            let elapsed = drag ?? min(max(player.time - chapter.start, 0), chapterLength)
             VStack(spacing: 22) {
                 Spacer()
                 Cover(book: book).frame(maxWidth: 340)
                 VStack(spacing: 4) {
                     Text(book.title).font(.system(.title2, design: .serif, weight: .bold))
-                    Text(book.folder == nil ? player.tracks[player.index].label(player.index + 1) : player.tracks[player.index].title).foregroundStyle(.secondary)
+                    Button { panel = "chapters" } label: {
+                        HStack(spacing: 4) { Text(chapter.title); Image(systemName: "list.bullet").font(.caption) }
+                    }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityHint("Shows all chapters")
                 }.multilineTextAlignment(.center).lineLimit(2)
                 VStack {
-                    Slider(value: Binding(get: { drag ?? player.time }, set: { drag = $0 }), in: 0...max(player.length, 1)) { editing in
-                        if !editing, let d = drag { player.remember(); player.seek(d); drag = nil }
+                    Slider(value: Binding(get: { elapsed }, set: { drag = $0 }), in: 0...max(chapterLength, 1)) { editing in
+                        if !editing, let d = drag { player.remember(); player.seek(chapter.start + min(d, max(chapterLength - 1, 0))); drag = nil }
                     }
                     HStack {
-                        Text(clock(drag ?? player.time)); Spacer(); Text("-" + clock(player.length - (drag ?? player.time)))
+                        Text(clock(elapsed)); Spacer(); Text("-" + clock(chapterLength - elapsed))
                     }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 HStack(spacing: 28) {
-                    control("backward.end.fill", "Previous chapter") { player.remember(); player.load(player.index - 1) }
+                    control("backward.end.fill", "Previous chapter") { player.previousChapter() }
                     control("gobackward.\(back)", "Back \(back) seconds") { player.skip(-Double(back)) }
                     control(player.playing ? "pause.circle.fill" : "play.circle.fill", "Play or pause", size: 68) { player.toggle() }
                     control("goforward.\(forward)", "Forward \(forward) seconds") { player.skip(Double(forward)) }
-                    control("forward.end.fill", "Next chapter") { player.remember(); player.load(player.index + 1) }
+                    control("forward.end.fill", "Next chapter") { player.nextChapter() }
                 }
                 // Saves the spot the moment you tap, so typing the note doesn't move it.
                 Button("Bookmark", systemImage: "bookmark") { noting = player.addBookmark() }.buttonStyle(.bordered)
@@ -419,16 +442,18 @@ struct NowPlayingView: View {
                     } label: { Image(systemName: "ellipsis.circle").font(.title2) }.accessibilityLabel("Options")
                     Spacer()
                     Menu {
-                        ForEach([15, 30, 45, 60], id: \.self) { m in Button("\(m) minutes") { player.sleepAt = Date() + Double(m * 60) } }
-                        Button("Off") { player.sleepAt = nil }
+                        ForEach([15, 30, 45, 60], id: \.self) { m in Button("\(m) minutes") { player.sleep(minutes: m) } }
+                        Button("End of chapter") { player.sleepAtEndOfChapter() }
+                        Button("Off") { player.sleep(minutes: 0) }
                     } label: {
-                        Label(player.sleepAt.map { "Until \($0.formatted(date: .omitted, time: .shortened))" } ?? "Sleep timer", systemImage: "moon.zzz")
+                        Label(player.sleepAtChapterEnd ? "End of chapter" : player.sleepAt.map { "Until \($0.formatted(date: .omitted, time: .shortened))" } ?? "Sleep timer", systemImage: "moon.zzz")
                     }
                 }
                 Spacer()
             }
             .overlay(alignment: .bottom) { Label(player.output, systemImage: "hifispeaker").font(.caption).foregroundStyle(.secondary).padding(.bottom, 8) }
             .padding(28)
+            .sheet(isPresented: Binding(get: { panel == "chapters" }, set: { if !$0 { panel = nil } })) { ChapterList() }
             .sheet(isPresented: Binding(get: { panel == "log" }, set: { if !$0 { panel = nil } })) { LogView() }
             .sheet(isPresented: Binding(get: { panel == "bookmarks" }, set: { if !$0 { panel = nil } })) { BookmarksView(book: book) }
             .sheet(isPresented: Binding(get: { panel == "prefs" }, set: { if !$0 { panel = nil } })) { BookPrefsView(book: book) }
@@ -439,6 +464,61 @@ struct NowPlayingView: View {
     }
     private func control(_ icon: String, _ label: String, size: CGFloat = 26, action: @escaping () -> Void) -> some View {
         Button(action: action) { Image(systemName: icon).font(.system(size: size)) }.accessibilityLabel(label)
+    }
+}
+
+// A chapter runs until the next one starts, or to the end of its file.
+func chapterLength(_ list: [Chapter], _ n: Int, in track: Item) -> Double {
+    let end = n + 1 < list.count ? list[n + 1].start : Double(track.duration ?? 0) / 1000
+    return max(end - list[n].start, 0)
+}
+
+struct ChapterRow: View {
+    let chapter: Chapter
+    let number: Int
+    let length: Double
+    let current: Bool
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            HStack {
+                Text(chapter.title.isEmpty ? "Chapter \(number + 1)" : chapter.title)
+                    .foregroundStyle(current ? Color(UIColor.tintColor) : .primary)
+                Spacer()
+                Text(clock(length)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+        }.buttonStyle(.borderless)
+    }
+}
+
+// Every chapter of the book that's playing, opened from Now Playing.
+struct ChapterList: View {
+    @Environment(Player.self) private var player
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        NavigationStack {
+            ScrollViewReader { scroll in
+                List {
+                    ForEach(Array(player.tracks.enumerated()), id: \.element.id) { i, t in
+                        let list = player.chapters[t.id] ?? []
+                        if list.count > 1 {
+                            ForEach(Array(list.enumerated()), id: \.offset) { n, c in
+                                ChapterRow(chapter: c, number: n, length: chapterLength(list, n, in: t),
+                                           current: player.index == i && player.span.number == n) { player.jump(to: i, at: c.start); dismiss() }
+                                    .id("\(i)-\(n)")
+                            }
+                        } else {
+                            ChapterRow(chapter: Chapter(title: player.book?.folder == nil ? t.label(i + 1) : t.title, start: 0), number: i,
+                                       length: Double(t.duration ?? 0) / 1000, current: player.index == i) { player.jump(to: i, at: 0); dismiss() }
+                                .id("\(i)-0")
+                        }
+                    }
+                }
+                .onAppear { scroll.scrollTo("\(player.index)-\(player.span.number)", anchor: .center) }
+            }
+            .navigationTitle("Chapters").navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Done") { dismiss() } }
+        }
     }
 }
 

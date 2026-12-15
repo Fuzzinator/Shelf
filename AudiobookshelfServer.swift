@@ -288,6 +288,32 @@ import Observation
         let done = (try? await progress(id))??.isFinished == true
         return item(e, finished: done)
     }
+    // Audiobookshelf times chapters across the whole book; Shelf wants them per file.
+    func chapters(_ book: Item, tracks: [Item]) async throws -> [String: [Chapter]] {
+        struct Reply: Decodable {
+            struct Media: Decodable {
+                struct Mark: Decodable { let start: Double; let title: String? }
+                var chapters: [Mark]?
+            }
+            let media: Media
+        }
+        let reply: Reply = try await get("api/items/\(book.id)", ["expanded": "1"])
+        let marks = (reply.media.chapters ?? []).sorted { $0.start < $1.start }
+        var found: [String: [Chapter]] = [:]
+        var offset = 0.0
+        for track in tracks {
+            let length = Double(track.duration ?? 0) / 1000
+            var list = marks.filter { $0.start >= offset - 0.5 && $0.start < offset + length - 0.5 }
+                .map { Chapter(title: $0.title ?? "", start: max($0.start - offset, 0)) }
+            // A chapter that began in the file before carries on into this one.
+            if let first = list.first, first.start > 1, let earlier = marks.last(where: { $0.start < offset - 0.5 }) {
+                list.insert(Chapter(title: earlier.title ?? "", start: 0), at: 0)
+            }
+            if list.count > 1 { found[track.id] = list }
+            offset += length
+        }
+        return found
+    }
     func tracks(_ book: Item) async throws -> [Item] {
         let e = try await expanded(book.id)
         return (e.media.tracks ?? []).enumerated().map { n, t in
