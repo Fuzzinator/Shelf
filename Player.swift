@@ -37,6 +37,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     func setFinished(_ id: String, _ done: Bool) {
         if done { finishedIDs.insert(id) } else { finishedIDs.remove(id) }
         Prefs.d.set(Array(finishedIDs), forKey: Scope.key("finished"))
+        WidgetSync.shared.refresh(self)
     }
     var output = AVAudioSession.sharedInstance().currentRoute.outputs.first?.portName ?? ""
     func reload() { if book != nil { let since = pausedAt; load(index, at: time); pausedAt = since } }
@@ -235,7 +236,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     func applySpeed() { if playing { av.rate = speed }; nowPlaying() }
     func stop() { if playing { pause() } else { save() }; unload() }
     // Lets go of the book without saving or reporting anything.
-    func unload() { av.replaceCurrentItem(with: nil); playing = false; pausedAt = nil; book = nil }
+    func unload() { av.replaceCurrentItem(with: nil); playing = false; pausedAt = nil; book = nil; WidgetSync.shared.end(); WidgetSync.shared.refresh(self) }
     // Moves the loaded, paused book to a newer place from the server. The stream reopens when you press play.
     func move(to i: Int, at seconds: Double) {
         guard !playing, tracks.indices.contains(i) else { return }
@@ -244,7 +245,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         nowPlaying()
     }
     // Makes the screens and lock screen redraw, for playback that started while Shelf was in the background.
-    func refresh() { let current = book; book = current; if current != nil { nowPlaying() } }
+    func refresh() { let current = book; book = current; if current != nil { nowPlaying() } else { WidgetSync.shared.end(); WidgetSync.shared.refresh(self) } }
 
     private func tick(_ s: Double) {
         guard playing, !seeking, s.isFinite else { return }
@@ -281,7 +282,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         else if let book {
             playing = false; marks[book.id] = nil; persist(); setFinished(book.id, true)
             NotificationCenter.default.post(name: .bookFinished, object: book.id)
-            guard let next = queue.first, let store else { return }
+            guard let next = queue.first, let store else { WidgetSync.shared.end(); return }
             let rest = Array(queue.dropFirst())
             Task {
                 guard let t = try? await store.server.tracks(next) else { return }
@@ -307,7 +308,10 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         marks[book.id] = Bookmark(book: book, track: index, seconds: time, progress: total > 0 ? min(done / total, 1) : 0, date: date, length: total)
         persist()
     }
-    func persist() { UserDefaults.standard.set(try? JSONEncoder().encode(marks), forKey: Scope.key("marks")) }
+    func persist() {
+        UserDefaults.standard.set(try? JSONEncoder().encode(marks), forKey: Scope.key("marks"))
+        WidgetSync.shared.refresh(self)
+    }
     // After switching servers: that server's positions and finished books.
     func loadSaved() {
         marks = UserDefaults.standard.data(forKey: Scope.key("marks")).flatMap { try? JSONDecoder().decode([String: Bookmark].self, from: $0) } ?? [:]
@@ -315,6 +319,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         bookmarks = Player.stored("bookmarks")
         bookPrefs = Player.stored("bookPrefs")
         queue = []
+        WidgetSync.shared.refresh(self)
     }
     private func nowPlaying() {
         guard let book, tracks.indices.contains(index) else { return }
@@ -328,5 +333,6 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
             MPNowPlayingInfoPropertyPlaybackRate: playing ? speed : 0]
         info[MPMediaItemPropertyArtwork] = artwork
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        WidgetSync.shared.refresh(self)
     }
 }

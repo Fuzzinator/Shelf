@@ -10,6 +10,8 @@ import SwiftUI
     init() {
         // Keep cover art on the phone instead of fetching it again each time a screen appears.
         URLCache.shared = URLCache(memoryCapacity: 50_000_000, diskCapacity: 300_000_000)
+        // Set up here because a widget button can launch Shelf in the background, with no screens.
+        MainActor.assumeIsolated { WidgetSync.connect() }
     }
     @AppStorage("accent") private var accent = "Plum"
     // Also recolors the tab bar and toolbar buttons that are already on screen.
@@ -26,7 +28,7 @@ import SwiftUI
             .preferredColorScheme(theme == "light" ? .light : theme == "dark" ? .dark : nil)
             .tint(palette[accent])
             .onAppear { applyTint() }
-            .onChange(of: accent) { applyTint() }
+            .onChange(of: accent) { applyTint(); player.refresh() }
         }
     }
 }

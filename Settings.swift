@@ -108,6 +108,16 @@ struct SettingsView: View {
             } header: { Text("Siri & Shortcuts") } footer: {
                 Text("Try “Resume Shelf”, “Play Mistborn in Shelf”, “Pause Shelf”, or “Set a sleep timer in Shelf”. Each is also an action you can use in the Shortcuts app.")
             }
+            Section {
+                HStack {
+                    Text("Book details in widgets"); Spacer()
+                    Text(SharedStore.folder == nil ? "Unavailable" : "On").foregroundStyle(.secondary)
+                }
+            } header: { Text("Widgets") } footer: {
+                Text(SharedStore.folder == nil
+                     ? "This install has no shared storage, so home screen and lock screen widgets only offer a Resume button. Live Activities still work."
+                     : "Add the Shelf widget to your Home Screen or Lock Screen to see your book and press play.")
+            }
             if store.isOwner {
                 Section {
                     if let folders = store.server.foldersPath {

@@ -9,11 +9,29 @@ targets:
     sources:
       - path: .
         includes: ["*.swift"]
+        excludes: ["Widgets", "Shared"]
+      - path: Shared
       - path: Assets.xcassets
+    dependencies:
+      - target: ShelfWidgets
     settings:
       ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
       SWIFT_VERSION: "5.0"
       TARGETED_DEVICE_FAMILY: "1,2"
+      CODE_SIGN_ENTITLEMENTS: Shelf.entitlements
+      ENABLE_USER_SCRIPT_SANDBOXING: "NO"
+    # An unsigned build carries no entitlements, so Sideloadly wouldn't know the app and widgets share a folder.
+    # This writes them in with a placeholder signature, which Sideloadly then replaces.
+    postBuildScripts:
+      - name: Add entitlements to unsigned builds
+        basedOnDependencyAnalysis: false
+        script: |
+          if [ "$CODE_SIGNING_ALLOWED" = "NO" ]; then
+            app="$TARGET_BUILD_DIR/$WRAPPER_NAME"
+            codesign --force --sign - --entitlements "$SRCROOT/Shelf.entitlements" "$app/PlugIns/ShelfWidgets.appex" &&
+            codesign --force --sign - --entitlements "$SRCROOT/Shelf.entitlements" "$app" ||
+            echo "warning: couldn't add entitlements; widgets won't show your books"
+          fi
     info:
       path: Info.plist
       properties:
@@ -22,4 +40,26 @@ targets:
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
         UIBackgroundModes: [audio]
+        NSSupportsLiveActivities: true
         CFBundleShortVersionString: "1.1"
+  ShelfWidgets:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: Widgets
+        excludes: ["Info.plist"]
+      - path: Shared
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.example.Shelf.widgets
+      SWIFT_VERSION: "5.0"
+      TARGETED_DEVICE_FAMILY: "1,2"
+      CODE_SIGN_ENTITLEMENTS: Shelf.entitlements
+      SKIP_INSTALL: "YES"
+    info:
+      path: Widgets/Info.plist
+      properties:
+        CFBundleDisplayName: Shelf
+        CFBundleShortVersionString: "1.1"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension

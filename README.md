@@ -45,6 +45,7 @@ phone and your server.
 - Any book can have its own speed, skip times, rewind and sound settings
 - Backs up a few seconds when you hit play after a pause
 - Sleep timer, AirPlay, lock screen controls
+- Live Activity on the lock screen and Dynamic Island, plus home screen and lock screen widgets
 - Car mode: giant buttons, dark screen, screen stays on
 - A listening log, so if you skip somewhere by accident you can get back
 - Up Next queue
@@ -219,6 +220,7 @@ It's all SwiftUI, with no third-party packages.
 | `Sound.swift` | Volume boost and leveling |
 | `Notes.swift` | Bookmarks, notes and per-book playback settings |
 | `Sync.swift` | Keeping progress in sync with Plex |
+| `WidgetSync.swift`, `Shared/`, `Widgets/` | Live Activity and widgets |
 | `Intents.swift` | Siri and Shortcuts: the actions, the book list Siri searches, and the phrases |
 | `Storage.swift` | Download sizes, free space, and clearing finished books |
 | `Downloads.swift` | The download queue, plus the foreground and background download code |
@@ -275,6 +277,10 @@ Set your own team and bundle ID under *Signing & Capabilities* and run it on you
 3. Install [Sideloadly](https://sideloadly.io), plug in your iPhone, drag `Shelf.ipa` in, and sign in with your Apple ID.
 4. On the phone, turn on **Settings › Privacy & Security › Developer Mode**, then trust your Apple ID under
    **Settings › General › VPN & Device Management**.
+
+Leave Sideloadly's option to remove app extensions turned off, or the widgets won't be installed. Sharing book
+details with the widgets needs an App Group, which a free Apple ID may not get; Settings › Widgets says whether
+it worked.
 
 With a free Apple ID the app expires after 7 days. Sideloadly can refresh it for you, and reinstalling doesn't
 wipe your downloads.
