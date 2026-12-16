@@ -56,7 +56,8 @@ struct ReadAlongSource {
         }.value
         docWords = counts
         var running = 0.0
-        docStart = counts.map { defer { running += Double($0) }; return running }
+        docStart = counts.map { count in defer { running += Double(count) } return running
+}
         total = running
         tocWords = zip(source.points, offsets).map { (docStart.indices.contains($0.page) ? docStart[$0.page] : 0) + Double($1) }
     }
