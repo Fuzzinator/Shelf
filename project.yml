@@ -9,8 +9,9 @@ targets:
     sources:
       - path: .
         includes: ["*.swift"]
-        excludes: ["Widgets", "Shared"]
+        excludes: ["Widgets", "Shared", "Reader"]
       - path: Shared
+      - path: Reader
       - path: Assets.xcassets
     dependencies:
       - target: ShelfWidgets

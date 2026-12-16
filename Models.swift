@@ -19,6 +19,8 @@ struct Item: Codable, Identifiable, Hashable {
     var folder: String?
     var place: String?
     var guid: String?
+    var language: String?   // when the server says
+    var ebook: String?      // the format of an ebook the server has for this book, like "epub"
     var originallyAvailableAt: String?
     var rating, userRating: Double?
     var leafCount, viewedLeafCount: Int?

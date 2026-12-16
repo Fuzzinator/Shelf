@@ -5,6 +5,7 @@ struct LibraryFilters: DynamicProperty {
     @AppStorage("filter") var show = "All"
     @AppStorage("progressFilter") var progress = "All"
     @AppStorage("matchFilter") var match = "All"
+    @AppStorage("languageFilter") var language = "All"
 
     // Each group narrows the list on its own, so they combine: finished books that are downloaded, and so on.
     @MainActor func includes(_ b: Item, store: LibraryStore, player: Player, downloads: Downloads) -> Bool {
@@ -21,6 +22,8 @@ struct LibraryFilters: DynamicProperty {
         case "Reading list": if !ReadingList.shared.contains(b.id) { return false }
         default: break
         }
+        // A language that isn't in this library (after switching, say) filters nothing, rather than hiding every book.
+        if language != "All", store.languages.values.contains(language), store.languages[b.id] != language { return false }
         // Matching is only offered to the server's owner, since only they can fix it.
         if store.isOwner {
             switch match {
@@ -31,7 +34,9 @@ struct LibraryFilters: DynamicProperty {
         }
         return true
     }
-    @MainActor func active(_ store: LibraryStore) -> Bool { progress != "All" || show != "All" || (store.isOwner && match != "All") }
+    @MainActor func active(_ store: LibraryStore) -> Bool {
+        progress != "All" || show != "All" || (store.isOwner && match != "All") || (language != "All" && store.languages.values.contains(language))
+    }
 }
 
 struct FilterPickers: View {
@@ -40,6 +45,12 @@ struct FilterPickers: View {
     var body: some View {
         Picker("Progress", selection: filters.$progress) { ForEach(["All", "In progress", "Not started", "Unfinished", "Finished"], id: \.self) { Text($0) } }
         Picker("Show", selection: filters.$show) { ForEach(["All", "Reading list", "Downloaded", "Not in a collection"], id: \.self) { Text($0) } }
+        if store.languageChoices.count > 1 {
+            Picker("Language", selection: filters.$language) {
+                Text("All").tag("All")
+                ForEach(store.languageChoices, id: \.self) { Text(BookLanguage.name($0)).tag($0) }
+            }
+        }
         if store.isOwner {
             Picker("Match", selection: filters.$match) { ForEach(["All", "Matched", "Unmatched"], id: \.self) { Text($0) } }
         }

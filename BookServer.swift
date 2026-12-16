@@ -92,6 +92,8 @@ struct PlaybackUpdate {
     func saveReadingList(_ ids: [String]) async throws
     // Whether the server can hold this book on its list. Some, like a folder you play, can't, and stay on the phone.
     func canKeepOnServer(_ id: String) -> Bool
+    // A link to an EPUB the server holds for this book.
+    func ebookURL(_ book: Item) -> URL?
 
     // Admin (optional)
     func fileInfo(_ id: String) async throws -> [(String, String)]
@@ -122,6 +124,7 @@ extension BookServer {
     func readingList() async throws -> [String] { [] }
     func saveReadingList(_ ids: [String]) async throws {}
     func canKeepOnServer(_ id: String) -> Bool { true }
+    func ebookURL(_ book: Item) -> URL? { nil }
     var hasCollectionCovers: Bool { false }
     var linkExpiry: Date? { nil }
     func renewLinks() async {}

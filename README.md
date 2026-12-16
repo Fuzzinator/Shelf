@@ -51,6 +51,7 @@ phone and your server.
 - Car mode: giant buttons, dark screen, screen stays on
 - iPad layout: a sidebar, a full-screen two-column player, and a two-column book page
 - A reading list: add books from any menu, see it on Home and as a Library filter, and manage it in Settings. Kept on the server as a playlist, on both Audiobookshelf and Plex
+- Read along: open an ebook linked to a book and follow the narration with the current sentence highlighted. Reads EPUB, PDF, Word (.docx), FB2, RTF, HTML and text. Ebooks come from Audiobookshelf, from OPDS servers such as Kavita, Calibre-Web and Komga (found by title, optionally linked automatically), or from a file you choose
 - Listening stats: time per day, streaks, books finished this year and time left in each series
 - A listening log, so if you skip somewhere by accident you can get back
 - Up Next queue
@@ -225,6 +226,7 @@ It's all SwiftUI, with no third-party packages.
 | `Chapters.swift`, `Sleep.swift` | Chapters and the sleep timer |
 | `SettingsPages.swift` | Siri & Shortcuts and Lock Screen & Widgets settings |
 | `ReadingList.swift` | The reading list and its settings page |
+| `Reader/` | EPUB reader and the read-along |
 | `Stats.swift` | Listening time, streaks and series progress |
 | `Sound.swift` | Volume boost and leveling |
 | `Notes.swift` | Bookmarks, notes and per-book playback settings |

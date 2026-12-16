@@ -1,0 +1,260 @@
+import SwiftUI
+import UniformTypeIdentifiers
+import PDFKit
+
+enum EbookError: LocalizedError {
+    case notEpub, unreadable, unavailable, failed
+    var errorDescription: String? {
+        switch self {
+        case .notEpub: return "Shelf can’t read that kind of file. It reads EPUB, PDF, Word, FB2, RTF, HTML and text."
+        case .unreadable: return "Shelf couldn’t open that file. It may be damaged or locked."
+        case .unavailable: return "This server has no EPUB for the book."
+        case .failed: return "The download didn’t finish. Try again."
+        }
+    }
+}
+
+// The ebooks linked to books, kept on the phone. Each book has at most one.
+@MainActor @Observable final class EbookLibrary {
+    static let shared = EbookLibrary()
+    private(set) var files: [String: String] = [:]   // book id → file name
+    private init() { reload() }
+
+    private var folder: URL { URL.applicationSupportDirectory.appending(path: "ebooks") }
+    // Ebooks belong to a library, like the reading list does.
+    func reload() { files = Prefs.d.dictionary(forKey: Scope.key("ebooks")) as? [String: String] ?? [:] }
+    private func save() { Prefs.d.set(files, forKey: Scope.key("ebooks")) }
+
+    func url(for id: String) -> URL? {
+        files[id].map { folder.appending(path: $0) }.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
+    }
+    func has(_ id: String) -> Bool { url(for: id) != nil }
+
+    // A file picked from Files.
+    func add(from source: URL, for book: Item) throws {
+        let scoped = source.startAccessingSecurityScopedResource()
+        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+        guard BookOpener.canOpen(source.pathExtension) else { throw EbookError.notEpub }
+        try store(copying: source, for: book)
+    }
+    // A file downloaded from a server.
+    func add(downloaded temp: URL, for book: Item) throws { try store(copying: temp, for: book) }
+
+    private func store(copying source: URL, for book: Item) throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let ext = source.pathExtension.lowercased()
+        let name = UUID().uuidString + "." + ext
+        let destination = folder.appending(path: name)
+        try FileManager.default.copyItem(at: source, to: destination)
+        let readable = ext == "pdf" ? PDFDocument(url: destination) != nil : BookOpener.open(destination) != nil
+        guard readable else {
+            try? FileManager.default.removeItem(at: destination)
+            throw EbookError.unreadable
+        }
+        remove(book.id)
+        files[book.id] = name
+        save()
+    }
+    func remove(_ id: String) {
+        if let url = url(for: id) { try? FileManager.default.removeItem(at: url) }
+        if files.removeValue(forKey: id) != nil { save() }
+    }
+    func removeAll() { for id in Array(files.keys) { remove(id) } }
+    var size: Int64 {
+        files.values.reduce(0) { total, name in
+            total + Int64((try? FileManager.default.attributesOfItem(atPath: folder.appending(path: name).path)[.size] as? Int) ?? 0)
+        }
+    }
+
+    // From the server, when it has an EPUB attached to the book.
+    func fetch(for book: Item, from server: any BookServer) async throws {
+        guard let url = server.ebookURL(book) else { throw EbookError.unavailable }
+        let (temp, response) = try await URLSession.shared.download(from: url)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw EbookError.failed }
+        // Audiobookshelf says the format, and the file needs it for a name.
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".epub")
+        try FileManager.default.moveItem(at: temp, to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try add(downloaded: file, for: book)
+    }
+
+    // From one of your ebook servers.
+    func add(_ candidate: EbookCandidate, for book: Item) async throws {
+        let file = try await EbookFinder.download(candidate)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try add(downloaded: file, for: book)
+    }
+    // When the setting's on, a confident match is linked without asking.
+    func autoLink(_ book: Item) async {
+        let servers = OPDSServers.shared.list
+        guard !servers.isEmpty, !has(book.id), !Mode.offline, !Net.shared.expensive else { return }
+        guard let top = await EbookFinder.search(for: book, in: servers).first, top.score >= 0.85 else { return }
+        try? await add(top, for: book)
+    }
+}
+
+struct ReaderTarget: Identifiable { let url: URL; var id: URL { url } }
+
+// The button on a book's page: opens the ebook, or offers to add one.
+struct EbookButton: View {
+    let book: Item
+    @State private var reading: ReaderTarget?
+    @State private var setup = false
+    private let library = EbookLibrary.shared
+
+    var body: some View {
+        let url = library.url(for: book.id)
+        Menu {
+            Button(url == nil ? "Add ebook…" : "Manage ebook…", systemImage: "books.vertical") { setup = true }
+        } label: {
+            Label(url == nil ? "Add ebook" : "Read along", systemImage: url == nil ? "book.closed" : "book")
+        } primaryAction: {
+            if let url { reading = ReaderTarget(url: url) } else { setup = true }
+        }
+        .buttonStyle(.borderless)
+        .sheet(isPresented: $setup) { EbookSetup(book: book) { url in setup = false; reading = ReaderTarget(url: url) } }
+        .fullScreenCover(item: $reading) { ReaderView(book: book, url: $0.url) }
+    }
+}
+
+// Link an EPUB to a book: from the server that has the book, or from a file on this device.
+struct EbookSetup: View {
+    let book: Item
+    let opened: (URL) -> Void
+    @Environment(LibraryStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var importing = false
+    @State private var working = false
+    @State private var error: String?
+    @State private var found: [EbookCandidate] = []
+    @State private var searching = false
+    @State private var searched = false
+    private let library = EbookLibrary.shared
+    private let servers = OPDSServers.shared
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let url = library.url(for: book.id) {
+                    Section { Button("Read along", systemImage: "book") { opened(url) } }
+                }
+                Section {
+                    if store.server.ebookURL(book) != nil {
+                        Button { Task { await fetch() } } label: { Label("Get it from \(store.server.kind.name)", systemImage: "arrow.down.circle") }
+                            .disabled(working)
+                    }
+                    Button { importing = true } label: { Label("Choose a file from Files", systemImage: "folder") }.disabled(working)
+                    if working { HStack { ProgressView(); Text("Getting the ebook…").foregroundStyle(.secondary) } }
+                } header: { Text(library.has(book.id) ? "Replace the ebook" : "Add an ebook") } footer: {
+                    Text("The ebook has to be the same edition as the recording for the text to line up with the narration.")
+                }
+                Section {
+                    if servers.list.isEmpty {
+                        Text("Add a Kavita or other OPDS server in Settings › Ebooks to find it there.").font(.footnote).foregroundStyle(.secondary)
+                    } else if searching {
+                        HStack { ProgressView(); Text("Searching…").foregroundStyle(.secondary) }
+                    } else if found.isEmpty {
+                        Text(searched ? "Nothing close to this book on your servers." : "").foregroundStyle(.secondary)
+                    }
+                    ForEach(Array(found.enumerated()), id: \.element.id) { i, c in
+                        Button { Task { await use(c) } } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack {
+                                    Text(c.title).foregroundStyle(.primary).lineLimit(2)
+                                    if i == 0 && c.score >= 0.8 { Text("Best match").font(.caption2.bold()).padding(.horizontal, 6).padding(.vertical, 2).background(.tint.opacity(0.2), in: Capsule()) }
+                                }
+                                Text([c.author, c.format.uppercased(), c.server.name].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }.disabled(working)
+                    }
+                } header: { Text("On your ebook servers") }
+                if library.has(book.id) {
+                    Section { Button("Remove ebook", role: .destructive) { library.remove(book.id); dismiss() } }
+                }
+            }
+            .task { if !library.has(book.id), !servers.list.isEmpty { await search() } }
+            .navigationTitle("Ebook").navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Done") { dismiss() } }
+            .fileImporter(isPresented: $importing, allowedContentTypes: BookOpener.contentTypes) { result in
+                do {
+                    try library.add(from: try result.get(), for: book)
+                    if let url = library.url(for: book.id) { opened(url) }
+                } catch { self.error = error.localizedDescription }
+            }
+            .alert("Couldn’t add the ebook", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+                Button("OK") {}
+            } message: { Text(error ?? "") }
+        }
+    }
+    private func search() async {
+        searching = true
+        found = await EbookFinder.search(for: book, in: servers.list)
+        searching = false; searched = true
+    }
+    private func use(_ c: EbookCandidate) async {
+        working = true
+        defer { working = false }
+        do {
+            try await library.add(c, for: book)
+            if let url = library.url(for: book.id) { opened(url) }
+        } catch { self.error = error.localizedDescription }
+    }
+    private func fetch() async {
+        working = true
+        defer { working = false }
+        do {
+            try await library.fetch(for: book, from: store.server)
+            if let url = library.url(for: book.id) { opened(url) }
+        } catch { self.error = error.localizedDescription }
+    }
+}
+
+struct EbookSettings: View {
+    @Environment(LibraryStore.self) private var store
+    @Environment(Downloads.self) private var downloads
+    @State private var confirm = false
+    @AppStorage("autoEbooks") private var auto = false
+    private let servers = OPDSServers.shared
+    private let library = EbookLibrary.shared
+
+    var body: some View {
+        let byID = Dictionary(store.all(downloads).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let linked = library.files.keys.sorted { (byID[$0]?.title ?? $0) < (byID[$1]?.title ?? $1) }
+        Form {
+            Section {
+                ForEach(servers.list) { server in
+                    NavigationLink { OPDSServerEditor(server: server) } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(server.name)
+                            Text(URL(string: server.address)?.host ?? server.address).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                NavigationLink { OPDSServerEditor(server: OPDSServer()) } label: { Label("Add a server", systemImage: "plus.circle") }
+                Toggle("Link ebooks automatically", isOn: $auto)
+            } header: { Text("Ebook servers") } footer: {
+                Text("Shelf can search Kavita, Calibre-Web, Komga and other OPDS servers for the ebook of a book. With automatic linking on, a close match is added when you open a book, on Wi-Fi.")
+            }
+            Section {
+                if linked.isEmpty { Text("No ebooks yet. Add one from a book’s page.").foregroundStyle(.secondary) }
+                ForEach(linked, id: \.self) { id in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(byID[id]?.title ?? "Book from another library")
+                        if let author = byID[id]?.author { Text(author).font(.caption).foregroundStyle(.secondary) }
+                    }
+                }
+                .onDelete { for i in $0 { library.remove(linked[i]) } }
+            } header: {
+                Text(linked.isEmpty ? "Ebooks" : "\(linked.count) \(linked.count == 1 ? "ebook" : "ebooks") · \(ByteCountFormatter.string(fromByteCount: library.size, countStyle: .file))")
+            } footer: { Text("Ebooks are kept on this \(UIDevice.current.model) so you can read along offline.") }
+            if !linked.isEmpty {
+                Section { Button("Remove all ebooks", role: .destructive) { confirm = true } }
+            }
+        }
+        .navigationTitle("Ebooks").navigationBarTitleDisplayMode(.inline)
+        .toolbar { if !linked.isEmpty { EditButton() } }
+        .confirmationDialog("Remove all ebooks", isPresented: $confirm, titleVisibility: .visible) {
+            Button("Remove all ebooks", role: .destructive) { library.removeAll() }
+        } message: { Text("Your audiobooks aren’t affected.") }
+    }
+}

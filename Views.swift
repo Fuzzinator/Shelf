@@ -210,7 +210,7 @@ struct LibraryView: View {
         .id(store.sourceID)   // a different library starts every tab fresh
         .onAppear { player.refresh() }
         .alert(player.notice ?? "", isPresented: Binding(get: { player.notice != nil }, set: { if !$0 { player.notice = nil } })) {}
-        .task(id: store.sourceID) { ReadingList.shared.reload(); books = []; series = []; loading = true; await load() }
+        .task(id: store.sourceID) { ReadingList.shared.reload(); EbookLibrary.shared.reload(); books = []; series = []; loading = true; await load() }
         .onChange(of: phase) {
             if phase == .active {
                 player.refresh()
@@ -269,7 +269,7 @@ struct LibraryView: View {
         if offline {
             // Only what's on the phone: downloaded books, and no requests to the server.
             books = downloads.saved.values.map(\.book); series = []
-            store.known = [:]; store.suggestions = []; store.searchText = [:]; store.collected = []
+            store.known = [:]; store.suggestions = []; store.searchText = [:]; store.collected = []; store.languages = [:]
             error = nil; loading = false
             return
         }
@@ -283,6 +283,7 @@ struct LibraryView: View {
                 (books, series) = Series.build(store.renamed(raw), paths: paths)
                 store.suggestions = series
                 store.known = Dictionary(books.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+                store.noteLanguages(books)
                 error = nil; asked = false
                 player.update(store.known)
             }
@@ -399,6 +400,7 @@ struct BookView: View {
                 Button(listed ? "On your Reading List" : "Add to Reading List", systemImage: listed ? "checkmark.circle.fill" : "text.badge.plus") {
                     if listed { ReadingList.shared.remove(book.id) } else { ReadingList.shared.add(current) }
                 }.buttonStyle(.borderless)
+                EbookButton(book: current)
                 if let count = player.bookmarks[book.id]?.count {
                     Button("Bookmarks (\(count))", systemImage: "bookmark") { sheet = "bookmarks" }.buttonStyle(.borderless)
                 }
@@ -467,6 +469,7 @@ struct BookView: View {
             chapters = ChapterStore.load(book.id)
             chapters = await ChapterStore.fetch(book, tracks: tracks, server: store.server,
                                                 network: !Mode.offline && !Mode.lowData && !Net.shared.expensive)
+            if Prefs.d.bool(forKey: "autoEbooks") { await EbookLibrary.shared.autoLink(current) }
         }
     }
 }
@@ -506,6 +509,16 @@ struct NowPlayingView: View {
             .sheet(isPresented: Binding(get: { panel == "bookmarks" }, set: { if !$0 { panel = nil } })) { BookmarksView(book: book) }
             .sheet(isPresented: Binding(get: { panel == "prefs" }, set: { if !$0 { panel = nil } })) { BookPrefsView(book: book) }
             .sheet(item: $noting) { NoteEditor(spot: $0) }
+            .sheet(isPresented: Binding(get: { panel == "ebook" }, set: { if !$0 { panel = nil } })) {
+                EbookSetup(book: book) { _ in
+                    panel = nil
+                    // The sheet has to finish closing before the reader can open.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { panel = "reader" }
+                }
+            }
+            .fullScreenCover(isPresented: Binding(get: { panel == "reader" }, set: { if !$0 { panel = nil } })) {
+                if let url = EbookLibrary.shared.url(for: book.id) { ReaderView(book: book, url: url) }
+            }
             .fullScreenCover(isPresented: Binding(get: { panel == "car" }, set: { if !$0 { panel = nil } })) { CarMode() }
             .background { Cover(book: book).scaledToFill().blur(radius: 80).opacity(0.35).ignoresSafeArea() }
         }
@@ -518,6 +531,7 @@ struct NowPlayingView: View {
                 .accessibilityLabel("Close")
             Spacer()
             Menu {
+                Button("Read along", systemImage: "book") { panel = EbookLibrary.shared.has(book.id) ? "reader" : "ebook" }
                 Button("Chapters", systemImage: "list.bullet") { panel = "chapters" }
                 Button("Bookmarks", systemImage: "bookmark") { panel = "bookmarks" }
                 Button("Playback settings", systemImage: "slider.horizontal.3") { panel = "prefs" }

@@ -202,7 +202,7 @@ import Observation
     }
     private struct Named: Decodable { let id: String; var name: String }
     private struct Metadata: Decodable {
-        var title, authorName, narratorName, seriesName, description, publisher, publishedYear, publishedDate: String?
+        var title, authorName, narratorName, seriesName, description, publisher, publishedYear, publishedDate, language: String?
     }
     private struct FileMeta: Decodable { var filename, ext, path: String?; var size: Int64? }
     private struct Tags: Decodable { var tagTitle: String? }
@@ -220,6 +220,7 @@ import Observation
             var coverPath: String?
             var numTracks: Int?
             var duration: Double?
+            var ebookFormat: String?
             var tracks: [AudioTrack]?
         }
         let id: String
@@ -237,6 +238,8 @@ import Observation
         b.parentTitle = m.authorName.flatMap { $0.isEmpty ? nil : $0 }
         b.summary = m.description
         b.studio = m.publisher
+        b.language = m.language
+        b.ebook = e.media.ebookFormat
         b.year = m.publishedYear.flatMap { Int($0) }
         b.originallyAvailableAt = m.publishedDate
         b.addedAt = e.addedAt.map { Int($0 / 1000) }
@@ -425,6 +428,11 @@ import Observation
     }
     // Always the original file: Audiobookshelf only converts for its own players.
     func streamURL(_ track: Item, kbps: Int) -> URL? { fileURL(track) }
+    // The EPUB attached to the book on the server, if it has one.
+    func ebookURL(_ book: Item) -> URL? {
+        guard book.ebook?.lowercased() == "epub", let a = account else { return nil }
+        return Self.url(a.base, "api/items/\(book.id)/ebook", ["token": a.access])
+    }
     func prepareDownload(_ track: Item, kbps: Int) async throws {
         if expiresSoon(serverID) { try await renew(serverID) }
     }

@@ -94,6 +94,10 @@ struct SettingsView: View {
                 NavigationLink { PlaybackSettings() } label: {
                     SettingLabel("Playback", symbol: "play.fill", color: .orange, detail: "\(back) s · \(forward) s")
                 }
+                NavigationLink { EbookSettings() } label: {
+                    SettingLabel("Ebooks", symbol: "book.closed.fill", color: .indigo,
+                                 detail: EbookLibrary.shared.files.isEmpty ? nil : "\(EbookLibrary.shared.files.count)")
+                }
                 NavigationLink { ReadingListSettings() } label: {
                     SettingLabel("Reading list", symbol: "list.star", color: .brown,
                                  detail: ReadingList.shared.ids.isEmpty ? nil : "\(ReadingList.shared.ids.count)")
@@ -137,9 +141,10 @@ struct SettingsView: View {
                 player.stop(); downloads.removeAll(); player.marks = [:]; player.persist()
                 player.bookmarks = [:]; player.bookPrefs = [:]; player.persistBookData()
                 ReadingList.shared.reset()
+                EbookLibrary.shared.removeAll()
                 store.signOut()
             }
-        } message: { Text("This also removes downloads, saved positions, bookmarks, your reading list and per-book settings from this phone.") }
+        } message: { Text("This also removes downloads, saved positions, bookmarks, your reading list, ebooks and per-book settings from this phone.") }
     }
 }
 
