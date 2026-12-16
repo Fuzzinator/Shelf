@@ -60,8 +60,7 @@ struct ReadAlongSource {
             let start = running
             running += Double(count)
             return start
-}
-}
+        }
         total = running
         tocWords = zip(source.points, offsets).map { (docStart.indices.contains($0.page) ? docStart[$0.page] : 0) + Double($1) }
     }
