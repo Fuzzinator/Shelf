@@ -488,7 +488,7 @@ struct NowPlayingView: View {
                 // Side by side on a wide screen: the cover on one side, everything else on the other.
                 let wide = geo.size.width > geo.size.height * 1.1
                 VStack(spacing: 0) {
-                    topBar
+                    topBar(book)
                     if wide {
                         HStack(spacing: 56) {
                             Cover(book: book).frame(maxWidth: min(geo.size.height * 0.65, 440))
@@ -525,7 +525,7 @@ struct NowPlayingView: View {
     }
 
     // Close on one side and the less-used things on the other, so the controls below stay few.
-    private var topBar: some View {
+    private func topBar(_ book: Item) -> some View {
         HStack {
             Button { dismiss() } label: { Image(systemName: "chevron.down").font(.title3.weight(.semibold)).frame(width: 44, height: 44) }
                 .accessibilityLabel("Close")
