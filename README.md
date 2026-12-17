@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  An iPhone app for listening to the audiobooks on your Plex or Audiobookshelf server.
+  An iPhone app for listening to the audiobooks on your Plex, Audiobookshelf or Storyteller server.
 </p>
 
 <p align="center">
@@ -51,6 +51,7 @@ phone and your server.
 - Car mode: giant buttons, dark screen, screen stays on
 - iPad layout: a sidebar, a full-screen two-column player, and a two-column book page
 - A reading list: add books from any menu, see it on Home and as a Library filter, and manage it in Settings. Kept on the server as a playlist, on both Audiobookshelf and Plex
+- Storyteller as a library: listen to its audiobooks (streamed or downloaded), with series, collections and chapters, and keep your place in step with Storyteller. Editing and the reading list stay on the phone or in Storyteller
 - Read along: open an ebook linked to a book and follow the narration with the current sentence highlighted. Reads EPUB, PDF, Word (.docx), FB2, RTF, HTML and text. Ebooks come from Audiobookshelf, from Storyteller, or OPDS servers such as Kavita, Calibre-Web and Komga (found by title, optionally linked automatically), or from a file you choose
 - Read-along sync by listening: Shelf transcribes short clips of the audiobook on the phone and finds those words in the text, to correct the estimate. Runs on request, automatically every couple of minutes, or across a whole downloaded book
 - Narrated EPUBs (Storyteller and others with EPUB 3 Media Overlays): the sentence timings in the book are used to follow the narration exactly, and the book's own audio is left out when it's added
@@ -233,6 +234,7 @@ It's all SwiftUI, with no third-party packages.
 | `Reader/` | EPUB reader and the read-along |
 | `Reader/Transcribe.swift`, `Reader/ModernSpeech.swift` | Writing an audiobook out as a timed, readable text |
 | `Reader/LiveText.swift` | Text written out a few minutes ahead of the listener |
+| `StorytellerServer.swift`, `StorytellerViews.swift` | Storyteller as a library: audiobooks, progress, collections and sign-in |
 | `Reader/Storyteller.swift` | Signing in to Storyteller and fetching its read-along books |
 | `Reader/SpeechSync.swift` | On-device speech recognition used to line the text up with the audio |
 | `Stats.swift` | Listening time, streaks and series progress |

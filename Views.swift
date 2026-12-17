@@ -63,7 +63,10 @@ struct SetupView: View {
                     }
                 }
                 if libraries.isEmpty {
-                    Section { NavigationLink("Sign in to Audiobookshelf") { AudiobookshelfSignIn() } }
+                    Section {
+                        NavigationLink("Sign in to Audiobookshelf") { AudiobookshelfSignIn() }
+                        NavigationLink("Sign in to Storyteller") { StorytellerSignIn() }
+                    }
                 }
                 if busy { ProgressView() }
                 if let error { Text(error).foregroundStyle(.red) }
@@ -738,11 +741,12 @@ struct AddSourceView: View {
                 if picked == nil {
                     Section {
                         NavigationLink("Audiobookshelf server") { AudiobookshelfSignIn { dismiss() } }
-                        NavigationLink("Storyteller server") {
+                        NavigationLink("Storyteller server") { StorytellerSignIn { dismiss() } }
+                        NavigationLink("Storyteller, for ebooks only") {
                             OPDSServerEditor(server: { var s = OPDSServer(); s.kind = .storyteller; return s }())
                         }
                     } footer: {
-                        Text("Storyteller is added as an ebook server. It supplies read-along ebooks that the text follows exactly, but isn’t a library to listen from.")
+                        Text("Choose “for ebooks only” to keep listening from another library and use Storyteller just for its read-along ebooks.")
                     }
                 }
                 if let picked {

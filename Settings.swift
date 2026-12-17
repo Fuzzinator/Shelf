@@ -285,7 +285,7 @@ struct StreamingSettings: View {
                     }.accentRefresh().disabled(lowData)
                 }
             } header: { Text("Mobile data") } footer: {
-                if store.server.kind == .audiobookshelf { Text("Audiobookshelf always streams the original file, so the quality choices don’t apply to it.") }
+                if store.server.kind != .plex { Text("\(store.server.kind.name) always streams the original file, so the quality choices don’t apply to it.") }
                 Text(cellStream ? "Wi‑Fi always streams the original file unless low data mode is on." : "Books that aren’t downloaded won’t play on mobile data.")
             }
         }

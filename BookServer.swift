@@ -9,8 +9,14 @@ import Foundation
 //   3. Give it its own sign-in screen. Signing in differs too much between servers to share.
 
 enum ServerKind: String, Codable {
-    case plex, audiobookshelf
-    var name: String { self == .plex ? "Plex" : "Audiobookshelf" }
+    case plex, audiobookshelf, storyteller
+    var name: String {
+        switch self {
+        case .plex: return "Plex"
+        case .audiobookshelf: return "Audiobookshelf"
+        case .storyteller: return "Storyteller"
+        }
+    }
 }
 
 // Where the server says you are in a book, in terms of the app's track list.

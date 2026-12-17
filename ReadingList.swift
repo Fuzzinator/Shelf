@@ -119,7 +119,9 @@ struct ReadingListSettings: View {
             } header: { Text(books.isEmpty ? "Books" : "\(books.count) \(books.count == 1 ? "book" : "books")") } footer: {
                 Text(store.server.kind == .plex
                      ? "Kept on Plex as a playlist starting with “Reading List”, holding one file from each book, so it’s the same on every device you sign in on. Folders you play stay on this \(UIDevice.current.model)."
-                     : "Kept on Audiobookshelf as a playlist called Reading List, so it’s the same on every device you sign in on.")
+                     : store.server.syncsReadingList
+                     ? "Kept on Audiobookshelf as a playlist called Reading List, so it’s the same on every device you sign in on."
+                     : "Kept on this \(UIDevice.current.model).")
                 + Text(list.syncError.map { " " + $0 } ?? "")
             }
             Section {

@@ -7,6 +7,7 @@ import Observation
     // Plex's own sign-in and server picking, for the setup screens.
     let plex: PlexServer
     let audiobookshelf = AudiobookshelfServer()
+    let storyteller = StorytellerServer()
     // Whatever's serving the current library. Every request for books, audio or progress goes through this.
     private(set) var server: any BookServer
 
@@ -46,6 +47,7 @@ import Observation
         switch kind {
         case .plex: return plex
         case .audiobookshelf: return audiobookshelf
+        case .storyteller: return storyteller
         }
     }
     private func moved(_ serverID: String, to base: URL, token: String) {
@@ -82,9 +84,16 @@ import Observation
         if let i = sources.firstIndex(where: { $0.id == s.id }) { sources[i] = s } else { sources.append(s) }
         return s
     }
+    // The same for Storyteller.
+    func add(_ library: Library, onStoryteller id: String) -> Source? {
+        guard let s = storyteller.source(library, on: id) else { return nil }
+        if let i = sources.firstIndex(where: { $0.id == s.id }) { sources[i] = s } else { sources.append(s) }
+        return s
+    }
     func signOut() {
         plex.signOut()
         audiobookshelf.signOut()
+        storyteller.signOut()
         server = plex
         sources = []
         ["serverKind", "activeServer"].forEach { UserDefaults.standard.removeObject(forKey: $0) }
