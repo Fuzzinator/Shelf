@@ -51,7 +51,7 @@ struct BrowseView: View {
         .navigationBarTitleDisplayMode(showDownloads || title == "Folders" ? .large : .inline)
         .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
         .toolbar {
-            if showDownloads { NavigationLink { DownloadsView(list: false, onlyCollected: true) } label: { DownloadBadge() } }
+            if showDownloads { NavigationLink(value: DownloadsRoute(onlyCollected: true)) { DownloadBadge() } }
             if tiles {
                 Menu { LayoutPicker(layout: $layout) } label: { Image(systemName: layout == "grid" ? "square.grid.2x2" : "list.bullet") }
                     .accessibilityLabel("View as")

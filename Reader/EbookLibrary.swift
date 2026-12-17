@@ -134,6 +134,8 @@ struct EbookSetup: View {
     @State private var found: [EbookCandidate] = []
     @State private var searching = false
     @State private var searched = false
+    @State private var showLive = false
+    private var locale: Locale { Hearing.locale(for: BookLanguage.normalize(book.language) ?? store.languages[book.id]) }
     private let library = EbookLibrary.shared
     private let servers = OPDSServers.shared
 
@@ -173,12 +175,13 @@ struct EbookSetup: View {
                         }.disabled(working)
                     }
                 } header: { Text("On your ebook servers") }
-                TranscribeSection(book: book, locale: Hearing.locale(for: BookLanguage.normalize(book.language) ?? store.languages[book.id]))
+                TranscribeSection(book: book, locale: locale, showLive: $showLive)
                 if library.has(book.id) {
                     Section { Button("Remove ebook", role: .destructive) { library.remove(book.id); dismiss() } }
                 }
             }
             .task { if !library.has(book.id), !servers.list.isEmpty { await search() } }
+            .fullScreenCover(isPresented: $showLive) { LiveTextView(book: book, locale: locale) }
             .navigationTitle("Ebook").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { dismiss() } }
             .fileImporter(isPresented: $importing, allowedContentTypes: BookOpener.contentTypes) { result in
@@ -215,17 +218,58 @@ struct EbookSetup: View {
     }
 }
 
+struct ReaderLaunch: Identifiable { let book: Item; let url: URL; var id: URL { url } }
+
+// Text Shelf is part of the way through making, or has been making as you listen. Not a finished ebook yet.
+enum GeneratedText {
+    enum Kind { case preprocessing(Double), live }
+    struct Entry: Identifiable { let book: Item; let kind: Kind; var id: String { book.id + (isLive ? "-live" : "-pre") }
+        var isLive: Bool { if case .live = kind { return true }; return false } }
+
+    private static func clean(_ id: String) -> String { id.filter { $0.isLetter || $0.isNumber || $0 == "-" } }
+    // Files are named after the book with odd characters taken out, so books are matched the same way.
+    @MainActor static func entries(books: [Item]) -> [Entry] {
+        let prefix = clean(Scope.server + "-")
+        var byName: [String: Item] = [:]
+        for b in books { byName[clean(b.id)] = b }
+        var out: [Entry] = []
+        for live in [false, true] {
+            let folder = URL.applicationSupportDirectory.appending(path: live ? "live" : "transcribing")
+            for url in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] where url.pathExtension == "json" {
+                let name = url.deletingPathExtension().lastPathComponent
+                guard name.hasPrefix(prefix), let book = byName[String(name.dropFirst(prefix.count))] else { continue }
+                if live { out.append(Entry(book: book, kind: .live)) }
+                else if let done = Transcriber.saved(book.id) { out.append(Entry(book: book, kind: .preprocessing(done))) }
+            }
+        }
+        return out.sorted { $0.book.title.localizedStandardCompare($1.book.title) == .orderedAscending }
+    }
+}
+
 struct EbookSettings: View {
     @Environment(LibraryStore.self) private var store
     @Environment(Downloads.self) private var downloads
     @State private var confirm = false
+    @State private var reading: ReaderLaunch?
+    @State private var refresh = 0   // nudged after deleting text, since those files aren't observed
     @AppStorage("autoEbooks") private var auto = false
     private let servers = OPDSServers.shared
     private let library = EbookLibrary.shared
 
+    private func detail(_ id: String) -> String {
+        guard let url = library.url(for: id) else { return "" }
+        let size = ((try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0)
+        let kind = url.pathExtension == "shelftranscript" ? "Made from the audio" : url.pathExtension.uppercased()
+        return kind + " · " + ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)
+    }
+
     var body: some View {
-        let byID = Dictionary(store.all(downloads).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let books = store.all(downloads)
+        let byID = Dictionary(books.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let linked = library.files.keys.sorted { (byID[$0]?.title ?? $0) < (byID[$1]?.title ?? $1) }
+        let generated = linked.filter { library.url(for: $0)?.pathExtension == "shelftranscript" }
+        let unfinished = GeneratedText.entries(books: books)
+        let _ = refresh
         Form {
             Section {
                 ForEach(servers.list) { server in
@@ -244,21 +288,49 @@ struct EbookSettings: View {
             Section {
                 if linked.isEmpty { Text("No ebooks yet. Add one from a book’s page.").foregroundStyle(.secondary) }
                 ForEach(linked, id: \.self) { id in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(byID[id]?.title ?? "Book from another library")
-                        if let author = byID[id]?.author { Text(author).font(.caption).foregroundStyle(.secondary) }
-                    }
+                    Button {
+                        if let book = byID[id], let url = library.url(for: id) { reading = ReaderLaunch(book: book, url: url) }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(byID[id]?.title ?? "Book from another library").foregroundStyle(.primary)
+                            Text([byID[id]?.author ?? "", detail(id)].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }.disabled(byID[id] == nil)
                 }
                 .onDelete { for i in $0 { library.remove(linked[i]) } }
             } header: {
                 Text(linked.isEmpty ? "Ebooks" : "\(linked.count) \(linked.count == 1 ? "ebook" : "ebooks") · \(ByteCountFormatter.string(fromByteCount: library.size, countStyle: .file))")
-            } footer: { Text("Ebooks are kept on this \(UIDevice.current.model) so you can read along offline.") }
+            } footer: { Text("Ebooks are kept on this \(UIDevice.current.model) so you can read along offline. Swipe to delete one.") }
+            if !unfinished.isEmpty {
+                Section {
+                    ForEach(unfinished) { entry in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(entry.book.title)
+                            Text({ () -> String in
+                                switch entry.kind {
+                                case .preprocessing(let done): return "Preprocessing, \(Int(done * 100))% done"
+                                case .live: return "Live text written as you listened"
+                                }
+                            }()).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .onDelete { for i in $0 {
+                        let e = unfinished[i]
+                        if e.isLive { LiveText.shared.clear(e.book) } else { Transcriber.discard(e.book.id) }
+                        refresh += 1
+                    } }
+                } header: { Text("Text in progress") } footer: { Text("Text Shelf has started writing out from the audio. Swipe to delete it. To carry on, open the book’s ebook setup.") }
+            }
             if !linked.isEmpty {
-                Section { Button("Remove all ebooks", role: .destructive) { confirm = true } }
+                Section {
+                    if !generated.isEmpty { Button("Delete text made from audio (\(generated.count))", role: .destructive) { generated.forEach(library.remove); refresh += 1 } }
+                    Button("Remove all ebooks", role: .destructive) { confirm = true }
+                }
             }
         }
         .navigationTitle("Ebooks").navigationBarTitleDisplayMode(.inline)
-        .toolbar { if !linked.isEmpty { EditButton() } }
+        .toolbar { if !linked.isEmpty || !unfinished.isEmpty { EditButton() } }
+        .fullScreenCover(item: $reading) { ReaderView(book: $0.book, url: $0.url) }
         .confirmationDialog("Remove all ebooks", isPresented: $confirm, titleVisibility: .visible) {
             Button("Remove all ebooks", role: .destructive) { library.removeAll() }
         } message: { Text("Your audiobooks aren’t affected.") }

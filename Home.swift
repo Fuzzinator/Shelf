@@ -43,6 +43,9 @@ struct DownloadBadge: View {
     }
 }
 
+// A toolbar link that carries a value, so opening a book from the list can't set it off again.
+struct DownloadsRoute: Hashable { let onlyCollected: Bool }
+
 struct DownloadsView: View {
     @Environment(Downloads.self) private var downloads
     @Environment(LibraryStore.self) private var store
@@ -296,6 +299,7 @@ struct HomeView: View {
             .safeAreaInset(edge: .top, spacing: 0) { OfflineBanner() }
             .navigationTitle("Home")
             .navigationDestination(for: Item.self) { BookView(book: $0) }
+            .navigationDestination(for: DownloadsRoute.self) { DownloadsView(list: false, onlyCollected: $0.onlyCollected) }
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search books")
             .refreshable { await reload() }
             .toolbar {
@@ -305,7 +309,7 @@ struct HomeView: View {
                     }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    NavigationLink { DownloadsView(list: false) } label: { DownloadBadge() }.accessibilityLabel("Downloads")
+                    NavigationLink(value: DownloadsRoute(onlyCollected: false)) { DownloadBadge() }.accessibilityLabel("Downloads")
                     Menu {
                         ForEach(names, id: \.self) { n in
                             Toggle(n, isOn: Binding(get: { !hidden.contains(n) },

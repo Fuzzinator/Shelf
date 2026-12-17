@@ -150,6 +150,7 @@ struct LibraryView: View {
         NavigationStack {
             BrowseView(title: "Collections", path: store.server.collectionsPath, showDownloads: true)
                 .navigationDestination(for: Item.self) { BookView(book: $0) }
+                .navigationDestination(for: DownloadsRoute.self) { DownloadsView(list: false, onlyCollected: $0.onlyCollected) }
                 .navigationDestination(for: BrowseRoute.self) { BrowseView(title: $0.title, path: $0.path) }
         }
             .id("collections-\(store.server.libraryID)-\(resets[2])")
@@ -191,6 +192,7 @@ struct LibraryView: View {
                 NavigationStack {
                     BrowseView(title: "Collections", path: store.server.collectionsPath, showDownloads: true)
                         .navigationDestination(for: Item.self) { BookView(book: $0) }
+                        .navigationDestination(for: DownloadsRoute.self) { DownloadsView(list: false, onlyCollected: $0.onlyCollected) }
                         .navigationDestination(for: BrowseRoute.self) { BrowseView(title: $0.title, path: $0.path) }
                 }.id("collections-\(store.server.libraryID)-\(resets[2])")
             case 3:
@@ -734,7 +736,14 @@ struct AddSourceView: View {
         NavigationStack {
             List {
                 if picked == nil {
-                    Section { NavigationLink("Audiobookshelf server") { AudiobookshelfSignIn { dismiss() } } }
+                    Section {
+                        NavigationLink("Audiobookshelf server") { AudiobookshelfSignIn { dismiss() } }
+                        NavigationLink("Storyteller server") {
+                            OPDSServerEditor(server: { var s = OPDSServer(); s.kind = .storyteller; return s }())
+                        }
+                    } footer: {
+                        Text("Storyteller is added as an ebook server. It supplies read-along ebooks that the text follows exactly, but isn’t a library to listen from.")
+                    }
                 }
                 if let picked {
                     Section("Libraries on \(picked.name)") {

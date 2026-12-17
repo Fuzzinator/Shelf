@@ -109,32 +109,52 @@ enum Transcription {
     }
 }
 
+struct TranscriptWork: Codable { var windows: Int; var done: Int; var words: [TWord] }
+
 // Writes the audiobook out as text, a stretch at a time, so it can be stopped and picked up again.
 @MainActor @Observable final class Transcriber {
     static let shared = Transcriber()
     private(set) var running = false
     private(set) var bookID: String?
     private(set) var progress = 0.0
+    private(set) var remaining: TimeInterval?   // an estimate, once there's been time to measure the pace
     private(set) var status: String?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var useSoFar = false
 
-    private struct Working: Codable { var windows: Int; var done: Int; var words: [TWord] }
-    private func workingFile(_ id: String) -> URL {
+    static func workingFile(_ id: String) -> URL {
         URL.applicationSupportDirectory.appending(path: "transcribing/" + (Scope.server + "-" + id).filter { $0.isLetter || $0.isNumber || $0 == "-" } + ".json")
+    }
+    private static func metaFile(_ id: String) -> URL { workingFile(id).appendingPathExtension("meta") }
+    // How far a started job got, from 0 to 1. Nil if none was started.
+    static func saved(_ id: String) -> Double? {
+        guard let data = try? Data(contentsOf: metaFile(id)), let m = try? JSONDecoder().decode([Int].self, from: data), m.count == 2, m[1] > 0 else { return nil }
+        return Double(m[0]) / Double(m[1])
+    }
+    static func discard(_ id: String) {
+        try? FileManager.default.removeItem(at: workingFile(id))
+        try? FileManager.default.removeItem(at: metaFile(id))
     }
 
     func start(book: Item, tracks: [Item], locale: Locale) {
         guard !running else { return }
         guard tracks.allSatisfy({ Downloads.local(book.id, $0) != nil }) else { status = "Download the book first, so Shelf can listen to it without using data."; bookID = book.id; return }
-        running = true; bookID = book.id; progress = 0; status = nil; useSoFar = false
+        running = true; bookID = book.id; progress = 0; remaining = nil; status = nil; useSoFar = false
         UIApplication.shared.isIdleTimerDisabled = true
         task = Task { await run(book: book, tracks: tracks, locale: locale) }
     }
     func stop(useSoFar: Bool) { self.useSoFar = useSoFar; task?.cancel() }
 
+    // Makes text from a job that was stopped part of the way.
+    func buildFromSaved(book: Item, tracks: [Item]) {
+        guard !running, let data = try? Data(contentsOf: Self.workingFile(book.id)),
+              let work = try? JSONDecoder().decode(TranscriptWork.self, from: data) else { return }
+        bookID = book.id
+        status = finish(book: book, tracks: tracks, words: work.words, complete: work.done >= work.windows)
+    }
+
     private func run(book: Item, tracks: [Item], locale: Locale) async {
-        defer { running = false; UIApplication.shared.isIdleTimerDisabled = false }
+        defer { running = false; remaining = nil; UIApplication.shared.isIdleTimerDisabled = false }
         // The newer recognizer takes long stretches. The older one is best with about a minute at a time.
         let modern = await ModernSpeech.available(for: locale)
         if !modern {
@@ -151,14 +171,18 @@ enum Transcription {
         }
         guard !plan.isEmpty else { status = "This book has no audio to listen to."; return }
 
-        let url = workingFile(book.id)
-        var work = (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(Working.self, from: $0) }
-        if work?.windows != plan.count { work = Working(windows: plan.count, done: 0, words: []) }
-        var state = work!
+        let url = Self.workingFile(book.id)
+        var state = (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(TranscriptWork.self, from: $0) } ?? TranscriptWork(windows: plan.count, done: 0, words: [])
+        if state.windows != plan.count { state = TranscriptWork(windows: plan.count, done: 0, words: []) }
         func save() {
             try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? JSONEncoder().encode(state).write(to: url, options: .atomic)
+            try? JSONEncoder().encode([state.done, state.windows]).write(to: Self.metaFile(book.id), options: .atomic)
         }
+        // The time left comes from how fast the audio has been getting through, so it settles as it goes.
+        let totalAudio = plan.reduce(0.0) { $0 + $1.length }
+        var doneAudio = plan.prefix(state.done).reduce(0.0) { $0 + $1.length }
+        let startAudio = doneAudio, startedAt = Date()
         var failures = 0
         while state.done < plan.count, !Task.isCancelled {
             let w = plan[state.done]
@@ -178,23 +202,32 @@ enum Transcription {
                 status = "This iPhone can’t recognize that language without the internet."; return
             }
             state.done += 1
+            doneAudio += w.length
+            let elapsed = Date().timeIntervalSince(startedAt)
+            if elapsed > 10, doneAudio - startAudio > 30 { remaining = max(totalAudio - doneAudio, 0) / ((doneAudio - startAudio) / elapsed) }
             if modern || state.done % 5 == 0 { save() }
         }
         save()
-        if Task.isCancelled && !useSoFar { status = "Stopped. Start again to carry on from here."; return }
+        let complete = state.done >= plan.count
+        if Task.isCancelled && !useSoFar { status = "Stopped. You can carry on from here later, or delete what was done."; return }
         guard state.words.count >= 50 else { status = "Couldn’t hear enough speech to write out."; return }
         progress = 1
-        let chapters = Self.chapterList(book: book, tracks: tracks)
-        let file = Transcription.file(title: book.title, author: book.author, words: state.words, chapters: chapters)
-        guard let data = try? JSONEncoder().encode(file) else { return }
+        status = finish(book: book, tracks: tracks, words: state.words, complete: complete)
+    }
+
+    // Turns the words into the book's text, and links it to the book. Returns what to tell the person.
+    private func finish(book: Item, tracks: [Item], words: [TWord], complete: Bool) -> String {
+        guard words.count >= 50 else { return "Not enough has been written out yet." }
+        let file = Transcription.file(title: book.title, author: book.author, words: words, chapters: Self.chapterList(book: book, tracks: tracks))
+        guard let data = try? JSONEncoder().encode(file) else { return "Couldn’t save the text." }
         let out = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".shelftranscript")
         do {
             try data.write(to: out)
             defer { try? FileManager.default.removeItem(at: out) }
             try EbookLibrary.shared.add(downloaded: out, for: book)
-            try? FileManager.default.removeItem(at: url)
-            status = Task.isCancelled ? "Made a text version of what was done so far." : "Done. Open Read along to follow the text."
-        } catch { status = error.localizedDescription }
+            if complete { Self.discard(book.id) }
+            return complete ? "Done. Open Read along to follow the text." : "Made text from the part that was done. Carry on later to add the rest."
+        } catch { return error.localizedDescription }
     }
 
     // Chapter names and starts across the whole book, from what the audiobook says about itself.
@@ -212,36 +245,56 @@ enum Transcription {
     }
 }
 
-// In the ebook setup: write the audiobook out as text, when there's no ebook to be had.
+// In the ebook setup: make text from the audiobook, when there's no ebook to be had.
 struct TranscribeSection: View {
     let book: Item
     let locale: Locale
+    @Binding var showLive: Bool
     @Environment(Downloads.self) private var downloads
-    @State private var showLive = false
+    @State private var refresh = 0   // nudged after deleting, since the files aren't observed
     private let job = Transcriber.shared
+    private let live = LiveText.shared
+    private let library = EbookLibrary.shared
+
+    private var timeLeft: String {
+        guard let r = job.remaining else { return "Working out the time left…" }
+        if r < 60 { return "Less than a minute left" }
+        return "About " + Duration.seconds(r).formatted(.units(allowed: [.hours, .minutes], width: .wide)) + " left"
+    }
 
     var body: some View {
         let tracks = downloads.saved[book.id]?.tracks
         let mine = job.bookID == book.id
+        let started = Transcriber.saved(book.id)
+        let generated = library.url(for: book.id)?.pathExtension == "shelftranscript"
+        let hasLive = LiveText.hasSaved(book.id)
+        let _ = refresh
         Section {
             if job.running && mine {
                 ProgressView(value: job.progress)
-                Text("\(Int(job.progress * 100))%. Keep Shelf open, and ideally plugged in.").font(.footnote).foregroundStyle(.secondary)
-                Button("Stop and use what’s done") { job.stop(useSoFar: true) }
+                Text("\(Int(job.progress * 100))% done. \(timeLeft). Keep Shelf open, and ideally plugged in.").font(.footnote).foregroundStyle(.secondary)
+                Button("Stop and make text from what’s done") { job.stop(useSoFar: true) }
                 Button("Stop", role: .destructive) { job.stop(useSoFar: false) }
+            } else if let started {
+                Text("Preprocessing is \(Int(started * 100))% done.").font(.footnote).foregroundStyle(.secondary)
+                Button { if let tracks { job.start(book: book, tracks: tracks, locale: locale) } } label: { Label("Carry on preprocessing", systemImage: "play.circle") }
+                    .disabled(tracks == nil || job.running)
+                Button { if let tracks { job.buildFromSaved(book: book, tracks: tracks); refresh += 1 } } label: { Label("Make text from what’s done", systemImage: "doc.text") }
+                    .disabled(tracks == nil || job.running)
+                Button("Delete the progress", role: .destructive) { Transcriber.discard(book.id); refresh += 1 }.disabled(job.running)
             } else {
-                Button { if let tracks { job.start(book: book, tracks: tracks, locale: locale) } } label: {
-                    Label("Write out the audiobook as text", systemImage: "text.bubble")
-                }.disabled(job.running || tracks == nil)
+                Button { if let tracks { job.start(book: book, tracks: tracks, locale: locale) } } label: { Label("Preprocess the full book", systemImage: "gearshape.2") }
+                    .disabled(job.running || tracks == nil)
             }
             if mine, let status = job.status { Text(status).font(.footnote).foregroundStyle(.secondary) }
-            Button { showLive = true } label: { Label("Follow along with live text", systemImage: "text.word.spacing") }
-                .disabled(job.running)
-        } header: { Text("No ebook? Make one") } footer: {
-            Text(tracks == nil ? "Download the book first. Shelf listens to the files on this iPhone."
-                 : "Shelf listens to the audiobook on this iPhone, with Apple’s speech recognition, and writes it out. Each sentence is timed, so the text follows the narration exactly. It takes a while for a long book, and names and unusual words may be misspelled.")
-            + Text(" Live text needs no download. It writes out the next few minutes as you listen, and streams that stretch a second time.")
+
+            Button { showLive = true } label: { Label("Live text as I listen", systemImage: "text.word.spacing") }.disabled(job.running)
+            if hasLive { Button("Clear the live text", role: .destructive) { live.clear(book); refresh += 1 } }
+            if generated { Button("Delete the generated text", role: .destructive) { library.remove(book.id); refresh += 1 } }
+        } header: { Text("No ebook? Make text from the audio") } footer: {
+            Text(tracks == nil
+                 ? "Live text writes out the next few minutes as you listen, from the stream, and needs no download. Preprocessing the whole book needs it downloaded first."
+                 : "Preprocess the full book: Shelf listens to the whole downloaded book now, and writes it out with every sentence timed, so you can read along later. Live text: Shelf writes out just the next few minutes as you listen, from the stream. Names and unusual words may be misspelled.")
         }
-        .fullScreenCover(isPresented: $showLive) { LiveTextView(book: book, locale: locale) }
     }
 }

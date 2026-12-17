@@ -29,11 +29,12 @@ import SwiftUI
         words = saved?.words ?? []; covered = saved?.covered ?? []
         rebuild()
     }
+    // Throws away what's been written out for a book.
     func clear(_ book: Item) {
         try? FileManager.default.removeItem(at: file(book.id))
-        words = []; covered = []; failures = 0
-        rebuild()
+        if bookID == book.id { words = []; covered = []; failures = 0; rebuild() }
     }
+    static func hasSaved(_ id: String) -> Bool { FileManager.default.fileExists(atPath: shared.file(id).path) }
     var hasText: Bool { !sentences.isEmpty }
 
     private func rebuild() {
