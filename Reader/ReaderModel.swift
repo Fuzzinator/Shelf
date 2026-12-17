@@ -63,6 +63,20 @@ struct ReaderLook: Equatable {
         let family = font == "serif" ? "ui-serif, Georgia, serif" : font == "sans" ? "-apple-system, sans-serif" : ""
         return "{\"size\":\(size),\"bg\":\"\(colors.bg)\",\"fg\":\"\(colors.fg)\",\"hl\":\"\(colors.hl)\",\"family\":\"\(family)\"}"
     }
+    var highlight: Color {
+        switch theme == "system" ? (dark ? "dark" : "light") : theme {
+        case "dark": return Color.yellow.opacity(0.28)
+        case "sepia": return Color.orange.opacity(0.3)
+        default: return Color.yellow.opacity(0.4)
+        }
+    }
+    var foreground: Color {
+        switch theme == "system" ? (dark ? "dark" : "light") : theme {
+        case "dark": return Color(red: 0.9, green: 0.9, blue: 0.92)
+        case "sepia": return Color(red: 0.357, green: 0.275, blue: 0.212)
+        default: return Color(red: 0.11, green: 0.11, blue: 0.12)
+        }
+    }
     var background: Color {
         switch theme == "system" ? (dark ? "dark" : "light") : theme {
         case "dark": return Color(red: 0.11, green: 0.11, blue: 0.12)
@@ -117,6 +131,7 @@ struct ReaderLook: Equatable {
 
     func restyle() { run("window.__shelf && __shelf.apply(\(look.json))") }
     func highlight(_ fraction: Double, scroll: Bool) { guard fraction.isFinite else { return }; run("window.__shelf && __shelf.highlight(\(fraction), \(scroll && following))") }
+    func highlightSentence(_ id: String, scroll: Bool) { run("window.__shelf && __shelf.highlightEl(\(Self.quoted(id)), \(scroll && following))") }
     func clearHighlight() { run("window.__shelf && __shelf.clear()") }
     private func run(_ js: String) { webView.evaluateJavaScript(js, completionHandler: nil) }
 
@@ -237,6 +252,18 @@ struct ReaderLook: Equatable {
           var rect = r.getBoundingClientRect(), h = window.innerHeight;
           if (rect.top < h * 0.1 || rect.bottom > h * 0.7) window.scrollTo({ top: window.scrollY + rect.top - h * 0.3, behavior: 'smooth' });
         }
+      };
+      S.highlightEl = function (id, scroll) {
+        var el = document.getElementById(id); if (!el) return false;
+        var r = document.createRange(); r.selectNodeContents(el);
+        S.clear();
+        if (window.CSS && CSS.highlights && window.Highlight) CSS.highlights.set('shelf', new Highlight(r));
+        else el.classList.add('shelf-hl');
+        if (scroll) {
+          var rect = r.getBoundingClientRect(), h = window.innerHeight;
+          if (rect.top < h * 0.1 || rect.bottom > h * 0.7) window.scrollTo({ top: window.scrollY + rect.top - h * 0.3, behavior: 'smooth' });
+        }
+        return true;
       };
       S.toFraction = function (frac) {
         var p = S.at(frac); if (!p) return;

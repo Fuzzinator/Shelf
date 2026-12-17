@@ -22,11 +22,26 @@ enum Keychain {
 }
 
 // A place that serves ebooks over OPDS, the catalog format Kavita, Calibre-Web, Komga and others share.
+enum EbookServerKind: String, Codable, CaseIterable { case opds, storyteller }
+
 struct OPDSServer: Codable, Identifiable, Hashable {
     var id = UUID()
     var name = ""
-    var address = ""    // for Kavita, the OPDS address from your account settings, key included
-    var username = ""   // Calibre-Web and Komga want one; Kavita doesn't
+    var address = ""    // for Kavita, the OPDS address from your account settings, key included. For Storyteller, its web address
+    var username = ""   // Calibre-Web, Komga and Storyteller want one; Kavita doesn't
+    var kind = EbookServerKind.opds
+
+    init() {}
+    // Servers saved before there were kinds are catalogs.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        address = try c.decodeIfPresent(String.self, forKey: .address) ?? ""
+        username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
+        kind = try c.decodeIfPresent(EbookServerKind.self, forKey: .kind) ?? .opds
+    }
+    enum CodingKeys: String, CodingKey { case id, name, address, username, kind }
     var password: String {
         get { Keychain.get("opds-\(id.uuidString)") ?? "" }
         nonmutating set { Keychain.set(newValue, for: "opds-\(id.uuidString)") }
@@ -130,6 +145,8 @@ struct EbookCandidate: Identifiable {
     let title, author, format: String
     let url: URL
     var score: Double
+    var fallback: URL? = nil      // another file to try if this one can't be had
+    var narrated = false          // a read-along edition, with its own sentence timings
 }
 
 @MainActor enum EbookFinder {
@@ -154,7 +171,13 @@ struct EbookCandidate: Identifiable {
         var all: [EbookCandidate] = []
         // "Title: A Subtitle" is usually listed by the title alone.
         let term = book.title.components(separatedBy: ":").first.map { $0.trimmingCharacters(in: .whitespaces) } ?? book.title
-        for server in servers {
+        for original in servers {
+            var server = original
+            if server.kind == .storyteller, let storyteller = StorytellerClient(server) {
+                if let found = try? await storyteller.candidates(for: book), !found.isEmpty { all += found; continue }
+                // Its own library didn't answer, so try its catalog, which uses the same sign-in.
+                server.address = storyteller.catalogAddress
+            }
             guard let client = OPDSClient(server), let results = try? await client.search(term) else { continue }
             var budget = 14   // pages to open per server, since Kavita nests files a few levels down
             func add(_ entry: OPDSEntry, top: String) -> Bool {
@@ -181,12 +204,22 @@ struct EbookCandidate: Identifiable {
     }
 
     static func download(_ c: EbookCandidate) async throws -> URL {
-        guard let client = OPDSClient(c.server) else { throw EbookError.failed }
-        let (temp, response) = try await URLSession.shared.download(for: client.request(c.url))
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw EbookError.failed }
-        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + "." + c.format)
-        try FileManager.default.moveItem(at: temp, to: file)
-        return file
+        for url in [c.url] + (c.fallback.map { [$0] } ?? []) {
+            let request: URLRequest
+            if c.server.kind == .storyteller, c.url.path.contains("/api/v2/") {
+                guard let client = StorytellerClient(c.server), let r = try? await client.request(url) else { continue }
+                request = r
+            } else {
+                guard let client = OPDSClient(c.server) else { continue }
+                request = client.request(url)
+            }
+            guard let (temp, response) = try? await URLSession.shared.download(for: request),
+                  (response as? HTTPURLResponse)?.statusCode == 200 else { continue }
+            let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + "." + c.format)
+            try FileManager.default.moveItem(at: temp, to: file)
+            return file
+        }
+        throw EbookError.failed
     }
 }
 
@@ -203,18 +236,26 @@ struct OPDSServerEditor: View {
     var body: some View {
         Form {
             Section {
+                Picker("Kind", selection: $server.kind) {
+                    Text("Catalog (OPDS)").tag(EbookServerKind.opds)
+                    Text("Storyteller").tag(EbookServerKind.storyteller)
+                }
                 TextField("Name", text: $server.name)
                 TextField("Address", text: $server.address).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
             } header: { Text("Server") } footer: {
-                Text("For Kavita, turn on OPDS in the server settings, then copy the OPDS address from your account settings. It looks like https://your-server/api/opds/your-key and includes the key.")
+                Text(server.kind == .storyteller
+                     ? "The address you open Storyteller at, like https://storyteller.example.com. Storyteller makes read-along EPUBs, which let the text follow the narration exactly."
+                     : "For Kavita, turn on OPDS in the server settings, then copy the OPDS address from your account settings. It looks like https://your-server/api/opds/your-key and includes the key.")
             }
             Section {
-                TextField("Username", text: $server.username).textInputAutocapitalization(.never).autocorrectionDisabled()
+                TextField(server.kind == .storyteller ? "Username or email" : "Username", text: $server.username).textInputAutocapitalization(.never).autocorrectionDisabled()
                 SecureField("Password", text: $password)
-            } header: { Text("Sign in") } footer: { Text("Calibre-Web and Komga ask for these. Kavita doesn’t, since the key in its address does it.") }
+            } header: { Text("Sign in") } footer: {
+                Text(server.kind == .storyteller ? "Your Storyteller account." : "Calibre-Web and Komga ask for these. Kavita doesn’t, since the key in its address does it.")
+            }
             Section {
                 Button { Task { await test() } } label: { HStack { Text("Test connection"); Spacer(); if testing { ProgressView() } } }
-                    .disabled(testing || OPDSClient(server) == nil)
+                    .disabled(testing || !valid)
                 if let result { Text(result).font(.footnote).foregroundStyle(.secondary) }
             }
             if servers.list.contains(where: { $0.id == server.id }) {
@@ -227,15 +268,24 @@ struct OPDSServerEditor: View {
                 if server.name.trimmingCharacters(in: .whitespaces).isEmpty { server.name = URL(string: server.address)?.host ?? "Ebook server" }
                 server.password = password
                 servers.save(server); dismiss()
-            }.disabled(OPDSClient(server) == nil)
+            }.disabled(!valid)
         }
     }
+    private var valid: Bool { server.kind == .storyteller ? StorytellerClient.baseURL(server.address) != nil : OPDSClient(server) != nil }
     private func test() async {
         testing = true; defer { testing = false }
         var probe = server
-        probe.username = server.username
         Keychain.set(password, for: "opds-\(server.id.uuidString)")
         do {
+            if probe.kind == .storyteller {
+                guard let client = StorytellerClient(probe) else { result = "That doesn’t look like a web address."; return }
+                if let books = try? await client.books() {
+                    result = "Signed in. Storyteller has \(books.count) \(books.count == 1 ? "book" : "books")."
+                    return
+                }
+                // Signing in or reading the library didn't work, so check the catalog, which Storyteller always has.
+                probe.address = client.catalogAddress
+            }
             guard let client = OPDSClient(probe) else { result = "That doesn’t look like a web address."; return }
             let feed = try await client.feed(client.base)
             result = "Connected. “\(feed.title.isEmpty ? "Catalog" : feed.title)” has \(feed.entries.count) sections."

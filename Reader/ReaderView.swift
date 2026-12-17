@@ -23,10 +23,13 @@ struct TextReaderView: View {
     @State private var panel: String?
     @State private var shown = ""          // what the page was last told to highlight
     @State private var signature = ""      // what the chapter matching was last worked out from
+    @State private var sync = SpeechSync()
+    @State private var exact = false       // the book has its own sentence timings
     private let tick = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
 
     private var look: ReaderLook { ReaderLook(size: size, theme: theme, font: font, dark: scheme == .dark) }
     private var listening: Bool { player.book?.id == book.id }
+    private var locale: Locale { Hearing.locale(for: BookLanguage.normalize(book.language) ?? BookLanguage.normalize(model?.epub.language)) }
 
     var body: some View {
         NavigationStack {
@@ -57,7 +60,7 @@ struct TextReaderView: View {
             if let model { ContentsList(model: model) { panel = nil } }
         }
         .sheet(isPresented: Binding(get: { panel == "look" }, set: { if !$0 { panel = nil } })) {
-            ReaderLookSheet(size: $size, theme: $theme, font: $font, along: along) { shown = "" }
+            ReaderLookSheet(size: $size, theme: $theme, font: $font, along: along, exact: exact, book: book, sync: sync, locale: locale) { shown = "" }
                 .presentationDetents([.medium])
         }
     }
@@ -98,12 +101,23 @@ struct TextReaderView: View {
 
     private func followAudio() {
         guard let model, let along, along.isReady, listening, let seconds = player.bookSeconds else { return }
+        Task { await sync.auto(book: book, player: player, along: along, locale: locale) }
         let sig = "\(player.tracks.count)-\(player.chapters.count)-\(Int(player.bookDuration))"
         if sig != signature {
-            along.rebuild(audio: player.audioChapters(), duration: player.bookDuration)
+            along.rebuild(audio: player.audioChapters(), duration: player.bookDuration, tracks: player.trackSpans())
+            exact = along.exact
             signature = sig; shown = ""
         }
         guard model.following, !model.loading else { return }
+        // A narrated book names the sentence outright.
+        if along.exact, let sentence = along.sentence(at: seconds) {
+            if sentence.page != model.spine { model.open(sentence.page, fragment: sentence.fragment); shown = ""; return }
+            let key = "\(sentence.page)#\(sentence.fragment)"
+            guard key != shown else { return }
+            shown = key
+            model.highlightSentence(sentence.fragment, scroll: true)
+            return
+        }
         let target = along.page(forWord: along.word(at: seconds))
         if target.index != model.spine { model.open(target.index, fraction: target.fraction); shown = ""; return }
         let key = "\(target.index)-\(Int(target.fraction * 4000))"
@@ -131,7 +145,9 @@ struct TextReaderView: View {
                      following: Binding(get: { model.following }, set: { model.following = $0; shown = "" }),
                      playFrom: { if let t = model.tapped { playFrom(model, t) } },
                      mark: { if let t = model.tapped { markHere(model, t) } },
-                     dismissTap: { model.tapped = nil })
+                     dismissTap: { model.tapped = nil },
+                     syncing: sync.busy, syncStatus: sync.status, canCorrect: !exact,
+                     sync: { if let along { Task { await sync.syncNow(book: book, player: player, along: along, locale: locale) } } })
     }
 }
 
@@ -143,15 +159,21 @@ struct ReadAlongBar: View {
     let playFrom: () -> Void
     let mark: () -> Void
     let dismissTap: () -> Void
+    var syncing = false
+    var syncStatus: String?
+    var canCorrect = true   // a narrated book is already exact
+    var sync: (() -> Void)?
     @Environment(Player.self) private var player
     private var listening: Bool { player.book?.id == book.id }
 
     var body: some View {
+        VStack(spacing: 4) {
+        if let syncStatus { Text(syncStatus).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center) }
         HStack(spacing: 12) {
             if hasTap {
                 if listening {
                     Button(action: playFrom) { Label("Play from here", systemImage: "play.fill") }.buttonStyle(.borderedProminent)
-                    Button(action: mark) { Label("Narrator is here", systemImage: "mappin") }.buttonStyle(.bordered)
+                    if canCorrect { Button(action: mark) { Label("Narrator is here", systemImage: "mappin") }.buttonStyle(.bordered) }
                 } else {
                     Text("Start the audiobook to jump to a spot.").font(.footnote).foregroundStyle(.secondary)
                 }
@@ -163,10 +185,15 @@ struct ReadAlongBar: View {
                 Text(player.span.title).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
                 Spacer()
                 if !following { Button("Follow audio") { following = true }.buttonStyle(.borderedProminent) }
+                if let sync, canCorrect {
+                    Button(action: sync) { if syncing { ProgressView() } else { Image(systemName: "waveform").frame(width: 32, height: 32) } }
+                        .disabled(syncing).accessibilityLabel("Sync to the narration")
+                }
             } else {
                 Button { Task { try? await Services.start(book) } } label: { Label("Listen to this book", systemImage: "headphones") }.buttonStyle(.bordered)
                 Spacer()
             }
+        }
         }
         .font(.subheadline)
         .padding(.horizontal).padding(.vertical, 8)
@@ -196,6 +223,10 @@ private struct ReaderLookSheet: View {
     @Binding var theme: String
     @Binding var font: String
     let along: ReadAlong?
+    let exact: Bool
+    let book: Item
+    let sync: SpeechSync
+    let locale: Locale
     let changed: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var confirm = false
@@ -211,6 +242,11 @@ private struct ReaderLookSheet: View {
                     Picker("Font", selection: $font) {
                         Text("Book’s own").tag("publisher"); Text("Serif").tag("serif"); Text("Sans-serif").tag("sans")
                     }
+                }
+                if exact {
+                    Section { Label("This ebook carries its own timing, so the text follows the narration exactly.", systemImage: "checkmark.seal") }
+                } else {
+                    SyncSection(book: book, along: along, locale: locale, sync: sync)
                 }
                 if let along, along.hasMarks {
                     Section {

@@ -10,7 +10,7 @@ final class VirtualFiles: EbookFiles {
 
 // Reads an EPUB (a zip of web pages) without unpacking it to disk.
 final class EpubArchive: EbookFiles {
-    private struct Entry { let method: UInt16; let compressed, size, offset: Int }
+    private struct Entry { let method: UInt16; let compressed, size, offset: Int; let flags: UInt16; let crc: UInt32 }
     private let data: Data
     private var entries: [String: Entry] = [:]
 
@@ -29,11 +29,11 @@ final class EpubArchive: EbookFiles {
         var p = start
         for _ in 0..<count {
             guard p + 46 <= data.count, u32(p) == 0x02014b50 else { break }
-            let method = u16(p + 10), compressed = Int(u32(p + 20)), size = Int(u32(p + 24))
+            let flags = u16(p + 8), method = u16(p + 10), crc = u32(p + 16), compressed = Int(u32(p + 20)), size = Int(u32(p + 24))
             let nameLength = Int(u16(p + 28)), extra = Int(u16(p + 30)), comment = Int(u16(p + 32)), offset = Int(u32(p + 42))
             guard p + 46 + nameLength <= data.count else { break }
             let name = String(decoding: data[(p + 46)..<(p + 46 + nameLength)], as: UTF8.self)
-            entries[name] = Entry(method: method, compressed: compressed, size: size, offset: offset)
+            entries[name] = Entry(method: method, compressed: compressed, size: size, offset: offset, flags: flags, crc: crc)
             p += 46 + nameLength + extra + comment
         }
         if entries.isEmpty { return nil }
@@ -42,6 +42,42 @@ final class EpubArchive: EbookFiles {
     private func u32(_ i: Int) -> UInt32 { UInt32(data[i]) | UInt32(data[i + 1]) << 8 | UInt32(data[i + 2]) << 16 | UInt32(data[i + 3]) << 24 }
 
     func has(_ path: String) -> Bool { entries[path] != nil }
+
+    // Narrated books carry their audio inside. It can be hundreds of megabytes, and Shelf plays your own copy.
+    static func isAudio(_ path: String) -> Bool {
+        ["mp3", "m4a", "m4b", "aac", "ogg", "opus", "wav", "flac", "mp4"].contains((path as NSString).pathExtension.lowercased())
+    }
+    var audioBytes: Int { entries.filter { Self.isAudio($0.key) }.reduce(0) { $0 + $1.value.compressed } }
+    // Writes the same zip without some of its files, copying the rest as they are, without unpacking them.
+    func writeCopy(to url: URL, dropping drop: (String) -> Bool) throws {
+        FileManager.default.createFile(atPath: url.path, contents: nil)
+        let out = try FileHandle(forWritingTo: url)
+        defer { try? out.close() }
+        var central = Data(), offset = 0, count = 0
+        for (name, e) in entries.sorted(by: { $0.value.offset < $1.value.offset }) where !drop(name) && !name.hasSuffix("/") {
+            guard e.offset + 30 <= data.count, u32(e.offset) == 0x04034b50 else { continue }
+            let start = e.offset + 30 + Int(u16(e.offset + 26)) + Int(u16(e.offset + 28))
+            guard start + e.compressed <= data.count else { continue }
+            let nameBytes = Data(name.utf8)
+            let flags = e.flags & ~0x0008   // sizes are written up front, so there's no trailing descriptor
+            var header = Data()
+            header.le32(0x04034b50); header.le16(20); header.le16(flags); header.le16(e.method); header.le16(0); header.le16(0x21)
+            header.le32(e.crc); header.le32(UInt32(e.compressed)); header.le32(UInt32(e.size))
+            header.le16(UInt16(nameBytes.count)); header.le16(0); header.append(nameBytes)
+            try out.write(contentsOf: header)
+            try out.write(contentsOf: data.subdata(in: start..<(start + e.compressed)))
+            central.le32(0x02014b50); central.le16(20); central.le16(20); central.le16(flags); central.le16(e.method); central.le16(0); central.le16(0x21)
+            central.le32(e.crc); central.le32(UInt32(e.compressed)); central.le32(UInt32(e.size))
+            central.le16(UInt16(nameBytes.count)); central.le16(0); central.le16(0); central.le16(0); central.le16(0); central.le32(0)
+            central.le32(UInt32(offset)); central.append(nameBytes)
+            offset += header.count + e.compressed; count += 1
+        }
+        var end = Data()
+        end.le32(0x06054b50); end.le16(0); end.le16(0); end.le16(UInt16(count)); end.le16(UInt16(count))
+        end.le32(UInt32(central.count)); end.le32(UInt32(offset)); end.le16(0)
+        try out.write(contentsOf: central)
+        try out.write(contentsOf: end)
+    }
     func read(_ path: String) -> Data? {
         guard let e = entries[path], e.offset + 30 <= data.count, u32(e.offset) == 0x04034b50 else { return nil }
         let start = e.offset + 30 + Int(u16(e.offset + 26)) + Int(u16(e.offset + 28))
@@ -59,6 +95,11 @@ final class EpubArchive: EbookFiles {
         }
         return written == e.size ? out : nil
     }
+}
+
+private extension Data {
+    mutating func le16(_ v: UInt16) { append(UInt8(v & 0xFF)); append(UInt8(v >> 8)) }
+    mutating func le32(_ v: UInt32) { for shift in [0, 8, 16, 24] { append(UInt8((v >> UInt32(shift)) & 0xFF)) } }
 }
 
 // A small tree of an XML file, for reading the EPUB's package and contents lists.
@@ -110,6 +151,9 @@ final class Epub {
     let language: String?
     let spine: [String]       // each reading page, as a path in the zip
     private(set) var toc: [TocEntry] = []
+    private(set) var smilPaths: [String] = []   // the timing files of a narrated book, in reading order
+    private(set) var syntheticClips: [OverlayClip]?   // timings for a book made from a transcript
+    var hasOverlay: Bool { !smilPaths.isEmpty || syntheticClips != nil }
     private let indexOfPath: [String: Int]
 
     init?(url: URL) {
@@ -149,15 +193,53 @@ final class Epub {
             }
         }
         toc = toc.filter { indexOfPath[$0.path] != nil }
+
+        // A narrated book names a timing file on each page of its reading order.
+        for ref in opf.find("spine")?.kids("itemref") ?? [] {
+            guard let item = ref.attrs["idref"].flatMap({ manifest[$0] }), let id = item.attrs["media-overlay"],
+                  let href = manifest[id]?.attrs["href"] else { continue }
+            let path = Epub.resolve(href, from: opfPath)
+            if !smilPaths.contains(path) { smilPaths.append(path) }
+        }
     }
 
     // A book made from some other kind of document, as pages.
-    init(title: String, author: String, files: VirtualFiles, spine: [String], toc: [TocEntry]) {
+    init(title: String, author: String, files: VirtualFiles, spine: [String], toc: [TocEntry], clips: [OverlayClip]? = nil) {
+        syntheticClips = clips
         archive = files
         self.title = title; self.author = author; language = nil
         self.spine = spine
         indexOfPath = Dictionary(spine.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
         self.toc = toc
+    }
+
+    // One sentence of a narrated book: which one, and when it's said in which audio file.
+    struct OverlayClip { let page: Int; let fragment: String; let file: String; let begin, end: Double }
+    func overlayClips() -> [OverlayClip] {
+        if let syntheticClips { return syntheticClips }
+        var out: [OverlayClip] = []
+        for smil in smilPaths {
+            guard let root = archive.read(smil).flatMap(XParser.parse) else { continue }
+            for par in root.all("par") {
+                guard let src = par.kids("text").first?.attrs["src"], let audio = par.kids("audio").first, let file = audio.attrs["src"],
+                      let begin = Epub.clock(audio.attrs["clipBegin"] ?? audio.attrs["clipbegin"]) ?? Optional(0.0),
+                      let end = Epub.clock(audio.attrs["clipEnd"] ?? audio.attrs["clipend"]) else { continue }
+                let (path, fragment) = Epub.split(src, from: smil)
+                guard let fragment, let page = indexOfPath[path] else { continue }
+                out.append(OverlayClip(page: page, fragment: fragment, file: Epub.resolve(file, from: smil), begin: begin, end: end))
+            }
+        }
+        return out
+    }
+    // "12.5s", "250ms", "00:01:02.5" and a plain 12.5 all mean a time.
+    static func clock(_ text: String?) -> Double? {
+        guard var t = text?.trimmingCharacters(in: .whitespaces).lowercased(), !t.isEmpty else { return nil }
+        if t.hasPrefix("npt=") { t.removeFirst(4) }
+        if t.contains(":") { return t.split(separator: ":").map { Double($0) ?? 0 }.reduce(0) { $0 * 60 + $1 } }
+        for (suffix, scale) in [("ms", 0.001), ("min", 60.0), ("h", 3600.0), ("s", 1.0)] where t.hasSuffix(suffix) {
+            return Double(t.dropLast(suffix.count)).map { $0 * scale }
+        }
+        return Double(t)
     }
 
     func index(of path: String) -> Int? { indexOfPath[path] }

@@ -45,7 +45,12 @@ enum EbookError: LocalizedError {
         let ext = source.pathExtension.lowercased()
         let name = UUID().uuidString + "." + ext
         let destination = folder.appending(path: name)
-        try FileManager.default.copyItem(at: source, to: destination)
+        // A narrated book carries its own audio, often hundreds of megabytes. Shelf plays your audiobook, so it's left out.
+        if ext == "epub", let zip = EpubArchive(url: source), zip.audioBytes > 20_000_000 {
+            try zip.writeCopy(to: destination, dropping: EpubArchive.isAudio)
+        } else {
+            try FileManager.default.copyItem(at: source, to: destination)
+        }
         let readable = ext == "pdf" ? PDFDocument(url: destination) != nil : BookOpener.open(destination) != nil
         guard readable else {
             try? FileManager.default.removeItem(at: destination)
@@ -146,11 +151,11 @@ struct EbookSetup: View {
                     Button { importing = true } label: { Label("Choose a file from Files", systemImage: "folder") }.disabled(working)
                     if working { HStack { ProgressView(); Text("Getting the ebook…").foregroundStyle(.secondary) } }
                 } header: { Text(library.has(book.id) ? "Replace the ebook" : "Add an ebook") } footer: {
-                    Text("The ebook has to be the same edition as the recording for the text to line up with the narration.")
+                    Text("The ebook has to be the same edition as the recording for the text to line up with the narration. A book with narration built in, like one made by Storyteller, lines up exactly, and is kept without its audio.")
                 }
                 Section {
                     if servers.list.isEmpty {
-                        Text("Add a Kavita or other OPDS server in Settings › Ebooks to find it there.").font(.footnote).foregroundStyle(.secondary)
+                        Text("Add Storyteller, Kavita or another ebook server in Settings › Ebooks to find it there.").font(.footnote).foregroundStyle(.secondary)
                     } else if searching {
                         HStack { ProgressView(); Text("Searching…").foregroundStyle(.secondary) }
                     } else if found.isEmpty {
@@ -163,11 +168,12 @@ struct EbookSetup: View {
                                     Text(c.title).foregroundStyle(.primary).lineLimit(2)
                                     if i == 0 && c.score >= 0.8 { Text("Best match").font(.caption2.bold()).padding(.horizontal, 6).padding(.vertical, 2).background(.tint.opacity(0.2), in: Capsule()) }
                                 }
-                                Text([c.author, c.format.uppercased(), c.server.name].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+                                Text([c.author, c.narrated ? "READ-ALONG" : c.format.uppercased(), c.server.name].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
                             }
                         }.disabled(working)
                     }
                 } header: { Text("On your ebook servers") }
+                TranscribeSection(book: book, locale: Hearing.locale(for: BookLanguage.normalize(book.language) ?? store.languages[book.id]))
                 if library.has(book.id) {
                     Section { Button("Remove ebook", role: .destructive) { library.remove(book.id); dismiss() } }
                 }
@@ -226,14 +232,14 @@ struct EbookSettings: View {
                     NavigationLink { OPDSServerEditor(server: server) } label: {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(server.name)
-                            Text(URL(string: server.address)?.host ?? server.address).font(.caption).foregroundStyle(.secondary)
+                            Text((URL(string: server.address)?.host ?? server.address) + (server.kind == .storyteller ? " · Storyteller" : "")).font(.caption).foregroundStyle(.secondary)
                         }
                     }
                 }
                 NavigationLink { OPDSServerEditor(server: OPDSServer()) } label: { Label("Add a server", systemImage: "plus.circle") }
                 Toggle("Link ebooks automatically", isOn: $auto)
             } header: { Text("Ebook servers") } footer: {
-                Text("Shelf can search Kavita, Calibre-Web, Komga and other OPDS servers for the ebook of a book. With automatic linking on, a close match is added when you open a book, on Wi-Fi.")
+                Text("Shelf can search Storyteller, Kavita, Calibre-Web, Komga and other OPDS servers for the ebook of a book. Storyteller’s read-along editions make the text follow the narration exactly. With automatic linking on, a close match is added when you open a book, on Wi-Fi.")
             }
             Section {
                 if linked.isEmpty { Text("No ebooks yet. Add one from a book’s page.").foregroundStyle(.secondary) }

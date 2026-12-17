@@ -139,6 +139,23 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
             nowPlaying()
         }
     }
+    // Where to get one of the book's files from, to listen to a clip of it: the download, else the server.
+    func clipSource(_ i: Int) -> URL? {
+        guard tracks.indices.contains(i), let id = book?.id else { return nil }
+        if let local = Downloads.local(id, tracks[i]) { return local }
+        guard !Mode.offline, let server = store?.server else { return nil }
+        return server.streamURL(tracks[i], kbps: 0)
+    }
+    // Which file, and how far into it, a number of seconds into the whole book falls at.
+    func trackTime(atBookSeconds seconds: Double) -> (index: Int, time: Double)? {
+        var offset = 0.0
+        for (i, track) in tracks.enumerated() {
+            let length = Double(track.duration ?? 0) / 1000
+            if seconds < offset + length || i == tracks.count - 1 { return (i, max(0, min(seconds - offset, length))) }
+            offset += length
+        }
+        return nil
+    }
     func load(_ i: Int, at seconds: Double = 0) {
         guard let server = store?.server, tracks.indices.contains(i) else { return }
         pausedAt = nil

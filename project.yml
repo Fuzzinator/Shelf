@@ -44,6 +44,7 @@ targets:
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         NSSupportsLiveActivities: true
+        NSSpeechRecognitionUsageDescription: Shelf listens to a few seconds of the audiobook, on your iPhone, to find the matching place in the text.
         NSMotionUsageDescription: Shelf notices a shake to extend the sleep timer.
         CFBundleShortVersionString: "1.1"
   ShelfWidgets:

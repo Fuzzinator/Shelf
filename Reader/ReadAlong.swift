@@ -12,6 +12,10 @@ struct ReadAlongSource {
     let points: [Point]
     // Makes the function that counts a page's words. Called in the background, so each use gets its own.
     let makeCounter: @Sendable () -> (Int) -> Int
+    // Makes the function that lists a page's words, simplified to lowercase letters and digits, for finding what was heard.
+    let makeWords: @Sendable () -> (Int) -> [String]
+    // For a narrated book: its sentence timings, and how many words into a page each sentence begins.
+    var overlay: (clips: @Sendable () -> [Epub.OverlayClip], offsets: @Sendable (Int, Set<String>) -> [String: Int])? = nil
 
     static func epub(_ epub: Epub) -> ReadAlongSource {
         let points = epub.toc.map { entry -> Point in
@@ -20,7 +24,12 @@ struct ReadAlongSource {
                 return ReadAlong.offset(of: f, in: html)
             })
         }
-        return ReadAlongSource(pages: epub.spine.count, points: points, makeCounter: { { ReadAlong.words(epub.html($0) ?? "") } })
+        return ReadAlongSource(pages: epub.spine.count, points: points,
+                               makeCounter: { { ReadAlong.words(epub.html($0) ?? "") } },
+                               makeWords: { { ReadAlong.tokens(html: epub.html($0) ?? "") } },
+                               overlay: !epub.hasOverlay ? nil : (
+                                   clips: { epub.overlayClips() },
+                                   offsets: { page, wanted in epub.html(page).map { ReadAlong.scan($0, wanted: wanted).offsets } ?? [:] }))
     }
 }
 
@@ -36,6 +45,10 @@ struct ReadAlongSource {
     private(set) var duration = 1.0
     private(set) var anchors: [Anchor] = []
     private(set) var matched = 0              // chapters matched by name
+    private(set) var exact = false            // the book carries its own sentence timings
+    private struct OverlayPoint { let file: String; let begin, end: Double; let page: Int; let fragment: String; let word: Double }
+    private var overlayPoints: [OverlayPoint] = []
+    private var timeline: [(t: Double, page: Int, fragment: String)] = []
     private var user: [Anchor]
 
     init(source: ReadAlongSource, bookID: String) {
@@ -63,13 +76,35 @@ struct ReadAlongSource {
         }
         total = running
         tocWords = zip(source.points, offsets).map { (docStart.indices.contains($0.page) ? docStart[$0.page] : 0) + Double($1) }
+
+        if let overlay = source.overlay {
+            let found = await Task.detached(priority: .userInitiated) { () -> [(clip: Epub.OverlayClip, offset: Int)] in
+                let clips = overlay.clips()
+                var wanted: [Int: Set<String>] = [:]
+                for c in clips { wanted[c.page, default: []].insert(c.fragment) }
+                var where_: [Int: [String: Int]] = [:]
+                for (page, ids) in wanted { where_[page] = overlay.offsets(page, ids) }
+                return clips.compactMap { c in where_[c.page]?[c.fragment].map { (c, $0) } }
+            }.value
+            overlayPoints = found.map {
+                OverlayPoint(file: $0.clip.file, begin: $0.clip.begin, end: $0.clip.end, page: $0.clip.page, fragment: $0.clip.fragment,
+                             word: (docStart.indices.contains($0.clip.page) ? docStart[$0.clip.page] : 0) + Double($0.offset))
+            }
+        }
     }
 
     // MARK: Matching chapters
 
-    func rebuild(audio: [(title: String, start: Double)], duration: Double) {
+    func rebuild(audio: [(title: String, start: Double)], duration: Double, tracks: [(start: Double, length: Double)] = []) {
         guard isReady, total > 0 else { return }
         self.duration = max(duration, 1)
+        // A narrated book says exactly when each sentence is spoken, so nothing needs estimating.
+        if let exact = fromOverlay(tracks: tracks) {
+            self.exact = true; matched = exact.count
+            merge(exact)
+            return
+        }
+        self.exact = false
         var found: [Anchor] = []
         var lastEntry = -1, lastWord = -1.0
         for chapter in audio {
@@ -88,6 +123,50 @@ struct ReadAlongSource {
         if let first = found.first, first.t > 1 { found.insert(Anchor(t: 0, w: max(0, first.w - first.t * pace)), at: 0) }
         if let last = found.last, last.t < self.duration - 1 { found.append(Anchor(t: self.duration, w: min(total, last.w + (self.duration - last.t) * pace))) }
         merge(found)
+    }
+    // The book's own timings, laid against this recording. Its audio is the same recording if its files match
+    // the recording's one for one, or if the whole of it is about as long.
+    private func fromOverlay(tracks: [(start: Double, length: Double)]) -> [Anchor]? {
+        guard overlayPoints.count >= 20 else { return nil }
+        var order: [String] = []
+        var longest: [String: Double] = [:]
+        for p in overlayPoints {
+            if longest[p.file] == nil { order.append(p.file) }
+            longest[p.file] = max(longest[p.file] ?? 0, p.end)
+        }
+        var start: [String: Double] = [:]
+        var scale = 1.0
+        if order == ["#book"] {   // already in seconds into the book
+            start["#book"] = 0
+        } else if order.count == tracks.count, zip(order, tracks).allSatisfy({ (longest[$0] ?? 0) <= $1.length + 2 && (longest[$0] ?? 0) >= $1.length * 0.8 }) {
+            for (file, track) in zip(order, tracks) { start[file] = track.start }
+        } else {
+            var run = 0.0
+            for file in order { start[file] = run; run += longest[file] ?? 0 }
+            scale = run > 0 ? duration / run : 1
+            guard abs(scale - 1) < 0.05 else { return nil }
+        }
+        var found: [Anchor] = []
+        var line: [(t: Double, page: Int, fragment: String)] = []
+        for p in overlayPoints {
+            let t = ((start[p.file] ?? 0) + p.begin) * scale
+            if let last = found.last, t <= last.t || p.word <= last.w { continue }   // out of order, so it can't be trusted
+            line.append((t, p.page, p.fragment))
+            if found.last.map({ t - $0.t >= 2 }) ?? true { found.append(Anchor(t: t, w: p.word)) }
+        }
+        guard found.count >= 20 else { return nil }
+        timeline = line
+        return found
+    }
+    // The sentence being said at this point of the book, for a narrated book.
+    func sentence(at seconds: Double) -> (page: Int, fragment: String)? {
+        guard exact, !timeline.isEmpty else { return nil }
+        var low = 0, high = timeline.count - 1, best = 0
+        while low <= high {
+            let mid = (low + high) / 2
+            if timeline[mid].t <= seconds { best = mid; low = mid + 1 } else { high = mid - 1 }
+        }
+        return (timeline[best].page, timeline[best].fragment)
     }
     // Same number of chapters on both sides, once the front and back of the book are set aside.
     private func byCount(_ audio: [(title: String, start: Double)]) -> [Anchor]? {
@@ -150,8 +229,12 @@ struct ReadAlongSource {
     }
     // The last anchor that fits, kept so a pair is always there to measure between.
     private func segment(_ fits: (Anchor) -> Bool) -> Int {
-        let last = anchors.lastIndex(where: fits) ?? 0
-        return min(last, anchors.count - 2)
+        var low = 0, high = anchors.count - 1, best = 0
+        while low <= high {
+            let mid = (low + high) / 2
+            if fits(anchors[mid]) { best = mid; low = mid + 1 } else { high = mid - 1 }
+        }
+        return min(best, anchors.count - 2)
     }
     func page(forWord word: Double) -> (index: Int, fraction: Double) {
         guard !docWords.isEmpty else { return (0, 0) }
@@ -166,25 +249,188 @@ struct ReadAlongSource {
         return docStart[page] + fraction * Double(docWords[page])
     }
 
+    // MARK: Finding what was heard
+
+    // The words of the text around a spot, with the word number the first one has in the whole text.
+    func textWords(from low: Double, to high: Double) async -> (start: Double, tokens: [String]) {
+        guard isReady else { return (0, []) }
+        let first = page(forWord: max(low, 0)).index, last = page(forWord: min(high, total)).index
+        guard first <= last else { return (0, []) }
+        let source = self.source
+        let pieces = await Task.detached(priority: .userInitiated) { () -> [[String]] in
+            let make = source.makeWords()
+            return (first...last).map(make)
+        }.value
+        return (docStart[first], pieces.flatMap { $0 })
+    }
+    // Where the heard words sit in the text, as pairs of positions. Three words in a row that appear
+    // in the same order in both are a match, and a place that many matches agree on is the answer.
+    nonisolated static func align(heard: [String], text: [String]) -> [(h: Int, t: Int)]? {
+        guard heard.count >= 8, text.count >= 8 else { return nil }
+        var index: [String: [Int]] = [:]
+        for i in 0..<(text.count - 2) { index[text[i] + " " + text[i + 1] + " " + text[i + 2], default: []].append(i) }
+        var votes: [Int: Int] = [:]
+        var hits: [(h: Int, t: Int)] = []
+        for h in 0..<(heard.count - 2) {
+            // A phrase that turns up all over the text says nothing.
+            guard let places = index[heard[h] + " " + heard[h + 1] + " " + heard[h + 2]], places.count <= 6 else { continue }
+            for p in places { votes[p - h, default: 0] += 1; hits.append((h, p)) }
+        }
+        let scored = votes.keys.map { offset in (offset, (offset - 3...offset + 3).reduce(0) { $0 + (votes[$1] ?? 0) }) }
+        guard let best = scored.max(by: { $0.1 < $1.1 }), best.1 >= (heard.count >= 30 ? 4 : 3) else { return nil }
+        var seen: Set<Int> = []
+        return hits.filter { abs($0.t - $0.h - best.0) <= 3 && seen.insert($0.h).inserted }.sorted { $0.h < $1.h }
+    }
+    // Adds spots found by listening. One that would put the text out of order around your other spots is left out.
+    @discardableResult func addHeard(_ spots: [(t: Double, w: Double)]) -> Int {
+        var added = 0
+        for s in spots {
+            let before = user.filter { $0.t < s.t - 3 }.max { $0.t < $1.t }, after = user.filter { $0.t > s.t + 3 }.min { $0.t < $1.t }
+            if let before, before.w >= s.w { continue }
+            if let after, after.w <= s.w { continue }
+            user.removeAll { abs($0.t - s.t) <= 3 }
+            user.append(Anchor(t: s.t, w: s.w, user: true))
+            added += 1
+        }
+        if added > 0 { save(); merge(autoCache) }
+        return added
+    }
+
     // MARK: Text
 
-    nonisolated static func words(_ html: String) -> Int {
-        var text = html
-        for pattern in ["<head[\\s\\S]*?</head>", "<(script|style)[^>]*>[\\s\\S]*?</\\1>", "<[^>]*>"] {
-            text = text.replacingOccurrences(of: pattern, with: " ", options: [.regularExpression, .caseInsensitive])
+    nonisolated static func words(_ html: String) -> Int { scan(html).count }
+    // The same words, one by one, in lowercase letters and digits, the way heard words are written.
+    nonisolated static func tokens(plain text: String) -> [String] {
+        text.split(whereSeparator: { $0.isWhitespace }).compactMap { raw in
+            let word = raw.lowercased().filter { $0.isLetter || $0.isNumber }
+            return word.isEmpty ? nil : word
         }
-        var n = 0
-        for token in text.split(whereSeparator: { $0.isWhitespace }) where token.contains(where: { $0.isLetter || $0.isNumber }) { n += 1 }
-        return n
     }
+    nonisolated static func tokens(html: String) -> [String] { scan(html, tokens: true).tokens }
     nonisolated static func plainWords(_ text: String) -> Int {
         text.split(whereSeparator: { $0.isWhitespace }).filter { $0.contains(where: { $0.isLetter || $0.isNumber }) }.count
     }
     nonisolated static func offset(of fragment: String, in html: String) -> Int {
-        for pattern in ["id=\"\(fragment)\"", "id='\(fragment)'", "name=\"\(fragment)\""] {
-            if let r = html.range(of: pattern) { return words(String(html[html.startIndex..<r.lowerBound])) }
+        scan(html, wanted: [fragment]).offsets[fragment] ?? 0
+    }
+
+    // Reads a page once, counting its words and, if asked, listing them, and noting how many words come before each
+    // of the named spots (an element's id or name). Tags, scripts, styles and the head aren't text.
+    nonisolated static func scan(_ html: String, tokens wantTokens: Bool = false, wanted: Set<String> = []) -> (count: Int, tokens: [String], offsets: [String: Int]) {
+        let s = Array(html.unicodeScalars)
+        let n = s.count
+        var count = 0
+        var tokens: [String] = []
+        var offsets: [String: Int] = [:]
+        var word = String.UnicodeScalarView()
+        var inWord = false, hasAlnum = false
+        func finish() {
+            guard inWord else { return }
+            if hasAlnum { count += 1; if wantTokens { tokens.append(String(word).lowercased().filter { $0.isLetter || $0.isNumber }) } }
+            word = String.UnicodeScalarView(); inWord = false; hasAlnum = false
         }
-        return 0
+        func feed(_ c: Unicode.Scalar) {
+            if c.properties.isWhitespace { finish(); return }
+            inWord = true
+            if wantTokens { word.append(c) }
+            if c.properties.isAlphabetic || c.properties.numericType != nil { hasAlnum = true }
+        }
+        func matches(_ at: Int, _ text: String) -> Bool {
+            var k = at
+            for ch in text.unicodeScalars {   // the text is lowercase, and the page may not be
+                guard k < n else { return false }
+                let v = s[k].value
+                guard (v >= 65 && v <= 90 ? v + 32 : v) == ch.value else { return false }
+                k += 1
+            }
+            return true
+        }
+        func find(_ text: String, from: Int) -> Int? {
+            guard let first = text.unicodeScalars.first else { return nil }
+            var k = from
+            while k < n { if s[k].value | 0x20 == first.value | 0x20, matches(k, text) { return k }; k += 1 }
+            return nil
+        }
+        // The value of id="..." or name="..." in the tag between these places.
+        func spot(_ from: Int, _ to: Int) -> String? {
+            var k = from
+            while k < to {
+                if s[k].properties.isWhitespace {
+                    for key in ["id=", "name="] where matches(k + 1, key) {
+                        let q = k + 1 + key.unicodeScalars.count
+                        guard q < to, s[q] == "\"" || s[q] == "'" else { continue }
+                        var e = q + 1
+                        while e < to, s[e] != s[q] { e += 1 }
+                        return String(String.UnicodeScalarView(s[(q + 1)..<e]))
+                    }
+                }
+                k += 1
+            }
+            return nil
+        }
+        func entity(_ name: String) -> String {
+            if name.hasPrefix("#") {
+                let hex = name.dropFirst().lowercased().hasPrefix("x")
+                if let v = UInt32(name.dropFirst(hex ? 2 : 1), radix: hex ? 16 : 10), let u = Unicode.Scalar(v) { return String(u) }
+                return "x"
+            }
+            switch name {
+            case "amp": return "&"
+            case "lt": return "<"
+            case "gt": return ">"
+            case "quot": return "\""
+            case "apos": return "'"
+            case "nbsp", "ensp", "emsp", "thinsp": return " "
+            case "ndash": return "\u{2013}"
+            case "mdash": return "\u{2014}"
+            case "hellip": return "\u{2026}"
+            case "lsquo": return "\u{2018}"
+            case "rsquo": return "\u{2019}"
+            case "ldquo": return "\u{201C}"
+            case "rdquo": return "\u{201D}"
+            default: return "x"   // a letter with an accent, say
+            }
+        }
+        var i = 0
+        if let body = find("<body", from: 0) {
+            i = body
+            while i < n, s[i] != ">" { i += 1 }
+            i += 1
+        }
+        while i < n {
+            let c = s[i]
+            if c == "<" {
+                finish()
+                if matches(i, "<!--") { i = find("-->", from: i + 4).map { $0 + 3 } ?? n; continue }
+                var j = i + 1
+                while j < n, s[j] != ">" { j += 1 }
+                if !wanted.isEmpty, let id = spot(i, j), wanted.contains(id), offsets[id] == nil { offsets[id] = count }
+                var name = ""
+                var k = i + 1
+                while k < j, s[k].properties.isAlphabetic { name.unicodeScalars.append(s[k]); k += 1 }
+                i = j + 1
+                name = name.lowercased()
+                if name == "script" || name == "style", let close = find("</" + name, from: i) {
+                    var m = close
+                    while m < n, s[m] != ">" { m += 1 }
+                    i = m + 1
+                }
+                continue
+            }
+            if c == "&" {
+                var k = i + 1
+                while k < n, k < i + 12, s[k] != ";", s[k] != " ", s[k] != "<" { k += 1 }
+                if k < n, s[k] == ";" {
+                    for ch in entity(String(String.UnicodeScalarView(s[(i + 1)..<k]))).unicodeScalars { feed(ch) }
+                    i = k + 1
+                    continue
+                }
+            }
+            feed(c)
+            i += 1
+        }
+        finish()
+        return (count, tokens, offsets)
     }
 
     // MARK: Chapter names
@@ -227,6 +473,16 @@ struct ReadAlongSource {
 }
 
 extension Player {
+    // Where each file begins in the book, and how long it is.
+    func trackSpans() -> [(start: Double, length: Double)] {
+        var out: [(start: Double, length: Double)] = []
+        var offset = 0.0
+        for track in tracks {
+            let length = Double(track.duration ?? 0) / 1000
+            out.append((offset, length)); offset += length
+        }
+        return out
+    }
     var bookDuration: Double { tracks.reduce(0.0) { $0 + Double($1.duration ?? 0) / 1000 } }
     // Seconds into the whole book, not just the file.
     var bookSeconds: Double? {

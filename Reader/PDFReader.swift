@@ -10,6 +10,9 @@ extension ReadAlongSource {
                                makeCounter: {
             let own = PDFDocument(url: url)   // each background task opens its own copy
             return { own?.page(at: $0)?.string.map(ReadAlong.plainWords) ?? 0 }
+        }, makeWords: {
+            let own = PDFDocument(url: url)
+            return { own?.page(at: $0)?.string.map(ReadAlong.tokens(plain:)) ?? [] }
         })
     }
 }
@@ -105,8 +108,11 @@ struct PDFReaderView: View {
     @State private var showContents = false
     @State private var shown = ""
     @State private var signature = ""
+    @State private var sync = SpeechSync()
+    @State private var showSync = false
     private let tick = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
     private var listening: Bool { player.book?.id == book.id }
+    private var locale: Locale { Hearing.locale(for: BookLanguage.normalize(book.language)) }
 
     var body: some View {
         NavigationStack {
@@ -120,6 +126,9 @@ struct PDFReaderView: View {
             .navigationBarTitleDisplayMode(.inline).navigationTitle(book.title)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("Done") { save(); dismiss() } }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showSync = true } label: { Image(systemName: "waveform") }.disabled(noText).accessibilityLabel("Sync to the narration")
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { showContents = true } label: { Image(systemName: "list.bullet") }
                         .disabled(model?.outline.isEmpty ?? true).accessibilityLabel("Contents")
@@ -136,7 +145,9 @@ struct PDFReaderView: View {
                                      following: Binding(get: { model.following }, set: { model.following = $0; shown = "" }),
                                      playFrom: { if let t = model.tapped { playFrom(t) } },
                                      mark: { if let t = model.tapped { markHere(t) } },
-                                     dismissTap: { model.tapped = nil })
+                                     dismissTap: { model.tapped = nil },
+                                     syncing: sync.busy, syncStatus: sync.status,
+                                     sync: noText ? nil : { if let along { Task { await sync.syncNow(book: book, player: player, along: along, locale: locale) } } })
                     }.background(.bar)
                 }
             }
@@ -144,6 +155,18 @@ struct PDFReaderView: View {
         .task { await start() }
         .onReceive(tick) { _ in followAudio() }
         .onReceive(NotificationCenter.default.publisher(for: .PDFViewPageChanged)) { _ in save() }
+        .sheet(isPresented: $showSync) {
+            NavigationStack {
+                Form {
+                    SyncSection(book: book, along: along, locale: locale, sync: sync)
+                    if let along, along.hasMarks {
+                        Section { Button("Forget the spots I marked", role: .destructive) { along.resetMarks(); shown = "" } }
+                    }
+                }
+                .navigationTitle("Sync").navigationBarTitleDisplayMode(.inline)
+                .toolbar { Button("Done") { showSync = false } }
+            }.presentationDetents([.medium, .large])
+        }
         .sheet(isPresented: $showContents) {
             if let model {
                 NavigationStack {
@@ -180,6 +203,7 @@ struct PDFReaderView: View {
 
     private func followAudio() {
         guard let model, let along, along.isReady, !noText, listening, let seconds = player.bookSeconds else { return }
+        Task { await sync.auto(book: book, player: player, along: along, locale: locale) }
         let sig = "\(player.tracks.count)-\(player.chapters.count)-\(Int(player.bookDuration))"
         if sig != signature { along.rebuild(audio: player.audioChapters(), duration: player.bookDuration); signature = sig; shown = "" }
         guard model.following else { return }
