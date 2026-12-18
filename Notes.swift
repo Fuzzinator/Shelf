@@ -191,7 +191,9 @@ struct BookPrefsView: View {
                     row("Speed", \.speed, speedChoices, usual: player.defaultSpeed) { "\($0.formatted())×" }
                     row("Skip back", \.skipBack, [10, 15, 30, 45, 60], usual: Prefs.d.integer(forKey: "skipBack")) { "\($0) s" }
                     row("Skip forward", \.skipForward, [10, 15, 30, 45, 60], usual: Prefs.d.integer(forKey: "skipForward")) { "\($0) s" }
-                    row("Rewind after pausing", \.rewind, [0, 5, 10, 30], usual: Prefs.d.integer(forKey: "rewind")) { $0 == 0 ? "Off" : "\($0) s" }
+                    row("Rewind after pausing", \.rewind, [0, 5, 10, 30], usual: Prefs.d.bool(forKey: "autoRewindResume") ? -1 : 0) {
+                        $0 < 0 ? "Automatic" : $0 == 0 ? "Off" : "\($0) s"
+                    }
                 } header: { Text(book.title) }
                 Section("Sound") {
                     row("Volume boost", \.boost, [1, 1.5, 2, 3], usual: max(Prefs.d.double(forKey: "boost"), 1)) {

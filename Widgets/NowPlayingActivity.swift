@@ -20,6 +20,7 @@ struct NowPlayingActivity: Widget {
                     Spacer(minLength: 0)
                 }
                 ChapterProgress(state: s)
+                if let left = s.left { Text(timeLeftText(left)).font(.caption).foregroundStyle(.secondary) }
                 Controls(state: s)
             }
             .padding(14)

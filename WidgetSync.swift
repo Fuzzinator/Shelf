@@ -54,14 +54,17 @@ import WidgetKit
         guard let book = player.book, player.tracks.indices.contains(player.index) else { return }
         let chapter = player.span
         let speed = Double(max(player.speed, 0.1))
-        let length = max(chapter.end - chapter.start, 1), elapsed = min(max(player.time - chapter.start, 0), length)
+        // The chapter or the whole book, as set in Settings › Playback › Use Chapter Time.
+        let shown = player.shownTimes
+        let length = max(shown.length, 1), elapsed = min(max(shown.elapsed, 0), length)
         let start = Date().addingTimeInterval(-elapsed / speed)
+        let left: Double? = Prefs.d.bool(forKey: "lockTimeLeft") ? (player.bookLeftAtSpeed / 60).rounded(.down) * 60 : nil
         let state = NowPlayingAttributes.ContentState(
             title: String(book.title.prefix(80)), author: String(book.author.prefix(60)),
             chapter: String(chapter.title.prefix(80)),
             playing: player.playing, start: start, end: start.addingTimeInterval(length / speed),
             elapsed: elapsed, length: length, back: player.skipBack, forward: player.skipForward,
-            cover: cover(book, player)?.small, tint: tint)
+            cover: cover(book, player)?.small, tint: tint, left: left)
         let started = player.playing && (!wasPlaying || lastBook != book.id)
         wasPlaying = player.playing; lastBook = book.id
         if !player.playing && !(Prefs.d.object(forKey: "liveActivityPaused") as? Bool ?? true) { return end() }
@@ -73,7 +76,10 @@ import WidgetKit
             do {
                 _ = try Activity.request(attributes: NowPlayingAttributes(), content: .init(state: state, staleDate: nil))
                 lastState = state
-            } catch { wasPlaying = false }   // iOS may refuse in the background; try again next time
+            } catch {   // iOS may refuse in the background; try again next time
+                Log.warn(.app, "Live Activity couldn’t start: \(Log.describe(error))")
+                wasPlaying = false
+            }
         } else if differs(state) {
             lastState = state
             enqueue { for a in live { await a.update(.init(state: state, staleDate: nil)) } }

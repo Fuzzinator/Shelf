@@ -18,7 +18,10 @@ extension Player {
         if busy { return false }
         let remote: RemotePosition?
         // A failed request says nothing about which side is newer, so nothing is sent or taken.
-        do { remote = try await server.position(of: book, in: tracks) } catch { return false }
+        do { remote = try await server.position(of: book, in: tracks) } catch {
+            Log.warn(.sync, "Couldn’t get the server’s position for book \(book.id): \(Log.describe(error))")
+            return false
+        }
         if busy { return false }   // started while we were asking
         let mark = marks[book.id]
         guard let remote else { return mark != nil }
@@ -27,6 +30,7 @@ extension Player {
         // A minute of slack covers clock differences and the app's own reports.
         if let mark, remote.date < mark.date.addingTimeInterval(60) { return mark.date > remote.date.addingTimeInterval(60) }
         guard let place = remote.place else { return false }
+        Log.info(.sync, "Took the server’s position for book \(book.id): file \(place.track + 1) of \(tracks.count), \(Int(place.seconds)) s")
 
         let finished = place.track >= tracks.count
         // Keep where the phone was in the listening log, so you can get back.

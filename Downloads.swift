@@ -54,6 +54,9 @@ struct Failure: Identifiable { let book: Item; let tracks: [Item]; let message: 
             error = "There isn’t enough space on this iPhone for “\(book.title)”. It needs about \(need.formatted(.byteCount(style: .file))) and \(Self.freeBytes.formatted(.byteCount(style: .file))) is free. Remove some downloads in Settings › Downloads › Storage."
             return
         }
+        let quality = kbps == 0 ? "original" : "\(kbps) kbps"
+        let link = Net.shared.expensive ? "mobile data" : "Wi‑Fi or wired"
+        Log.info(.download, "Download started: book \(book.id), \(tracks.count) files, \(quality), \(link), \(Self.freeBytes.formatted(.byteCount(style: .file))) free")
         progress[book.id] = 0; error = nil; active[book.id] = book; failed[book.id] = nil
         pending[book.id] = Pending(book: book, tracks: tracks, kbps: kbps); persistPending()
         UIApplication.shared.isIdleTimerDisabled = true
@@ -92,12 +95,14 @@ struct Failure: Identifiable { let book: Item; let tracks: [Item]; let message: 
                 if let art = server.artURL(book) { try? await fetch(art, to: Self.cover(book.id)) }
                 try Task.checkCancellation()
                 saved[book.id] = SavedBook(book: book, tracks: tracks, quality: kbps)
+                Log.info(.download, "Download finished: book \(book.id)")
                 persist()
                 pending[book.id] = nil; persistPending()
                 // Get the chapters now, so they're there offline.
                 Task { await ChapterStore.fetch(book, tracks: tracks, server: server, network: true) }
             } catch {
                 if !Task.isCancelled {
+                    Log.error(.download, "Download failed: book \(book.id): \(Log.describe(error))")
                     pending[book.id] = nil; persistPending()
                     var message = Self.explain(error)
                     if kbps > 0, error is ServerError || error is TitleError { message += " You can switch to Original in Settings › Downloads." }
@@ -283,8 +288,10 @@ final class Fetcher: NSObject, URLSessionDataDelegate, URLSessionDownloadDelegat
                 else { try await once(try await make(), dest, part, estimate, progress) }
                 return
             } catch is Handoff {
+                Log.debug(.download, "Download handed to the background session")
                 refresh = true
             } catch is Unreachable {
+                Log.info(.download, "Background download couldn’t reach the server; waiting for Shelf to open")
                 await waitForForeground()
                 try Task.checkCancellation()
                 refresh = true
@@ -293,6 +300,7 @@ final class Fetcher: NSObject, URLSessionDataDelegate, URLSessionDownloadDelegat
                 if let e = error as? ServerError, [401, 403, 404].contains(e.status) { throw error }
                 last = error
                 attempt += 1
+                Log.warn(.download, "Download attempt \(attempt) of 4 failed: \(Log.describe(error))")
             }
         }
         throw last

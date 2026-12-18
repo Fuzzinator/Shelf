@@ -289,6 +289,6 @@ struct OPDSServerEditor: View {
             guard let client = OPDSClient(probe) else { result = "That doesn’t look like a web address."; return }
             let feed = try await client.feed(client.base)
             result = "Connected. “\(feed.title.isEmpty ? "Catalog" : feed.title)” has \(feed.entries.count) sections."
-        } catch { result = "Couldn’t connect. Check the address, and the username and password if it needs them." }
+        } catch { Log.warn(.reader, "Ebook server connection test failed: \(Log.describe(error))"); result = "Couldn’t connect. Check the address, and the username and password if it needs them." }
     }
 }

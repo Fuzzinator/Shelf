@@ -151,10 +151,18 @@ import Observation
     }
     private static func json(_ data: Data) throws -> Any { try JSONSerialization.jsonObject(with: data) }
     private nonisolated static func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-        guard 200..<300 ~= http.statusCode else { throw ServerError(status: http.statusCode) }
-        return (data, http)
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+            guard 200..<300 ~= http.statusCode else { throw ServerError(status: http.statusCode) }
+            Log.debug(.network, "Storyteller \(request.httpMethod ?? "GET") \(request.url?.path ?? "") ok")
+            return (data, http)
+        } catch {
+            if (error as? URLError)?.code != .cancelled {
+                Log.warn(.network, "Storyteller \(request.httpMethod ?? "GET") \(request.url?.path ?? "") failed: \(Log.describe(error))")
+            }
+            throw error
+        }
     }
     @discardableResult
     private func call(_ path: String, method: String = "GET", body: [String: Any]? = nil,

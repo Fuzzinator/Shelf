@@ -13,7 +13,15 @@ struct NowPlayingAttributes: ActivityAttributes {
         var back, forward: Int
         var cover: Data?              // a tiny thumbnail; iOS limits the whole state to 4 KB
         var tint: [Double]
+        var left: Double? = nil       // seconds of the book still to hear, to the minute; nil when it isn't shown
     }
+}
+
+// "5h 12m left", for the lock screen.
+func timeLeftText(_ seconds: Double) -> String {
+    let minutes = Int(max(seconds, 0) / 60)
+    if minutes < 1 { return "Less than a minute left" }
+    return (minutes >= 60 ? "\(minutes / 60)h " : "") + "\(minutes % 60)m left"
 }
 
 // What the widgets show. The app writes it; the widgets only read it.

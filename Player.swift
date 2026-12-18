@@ -19,7 +19,6 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     var speed: Float { own?.speed ?? defaultSpeed }
     var skipBack: Int { own?.skipBack ?? Prefs.d.integer(forKey: "skipBack") }
     var skipForward: Int { own?.skipForward ?? Prefs.d.integer(forKey: "skipForward") }
-    private var rewind: Int { own?.rewind ?? Prefs.d.integer(forKey: "rewind") }
     var notice: String?
     var paused = false
     var queue: [Item] = []
@@ -61,6 +60,9 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     private var artwork: MPMediaItemArtwork?
     private var ticks = 0
     private var autoTried: Set<String> = []   // books whose next book was already looked for
+    private var interrupted = false   // stopped by a call, Siri or navigation, rather than by you
+    private var lastPlayed: Date?     // when playback last stopped, for how far to back up on resume
+    private var lastLeft = -1         // minutes left in the book when the lock screen was last updated
 
     init() {
         Prefs.register()
@@ -80,14 +82,17 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.finished() }
         }
-        // Pause for phone calls and unplugged headphones.
+        // Pause for phone calls, Siri and navigation prompts, and carry on, a little earlier in the book, when they end.
         NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
-            guard note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue else { return }
-            MainActor.assumeIsolated { if self?.playing == true { self?.pause() } }
+            guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  let kind = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+            let options = AVAudioSession.InterruptionOptions(rawValue: note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
+            MainActor.assumeIsolated { self?.interruption(kind, options) }
         }
         NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
             MainActor.assumeIsolated { self?.output = AVAudioSession.sharedInstance().currentRoute.outputs.first?.portName ?? "" }
             guard note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
+            Log.info(.playback, "Audio device disconnected")
             MainActor.assumeIsolated { if self?.playing == true { self?.pause() } }
         }
         let c = MPRemoteCommandCenter.shared()
@@ -99,10 +104,8 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         c.skipForwardCommand.preferredIntervals = [30]
         c.skipForwardCommand.addTarget { [weak self] _ in MainActor.assumeIsolated { if let self { self.skip(Double(self.skipForward)) } }; return .success }
         c.changePlaybackPositionCommand.addTarget { [weak self] e in
-            // The lock screen's bar covers one chapter.
-            if let e = e as? MPChangePlaybackPositionCommandEvent { MainActor.assumeIsolated {
-                if let self { let c = self.span; self.seek(c.start + min(e.positionTime, max(c.end - c.start - 1, 0))) }
-            } }
+            // The lock screen's bar covers the chapter or the whole book, as set in Settings.
+            if let e = e as? MPChangePlaybackPositionCommandEvent { MainActor.assumeIsolated { self?.seekShown(e.positionTime) } }
             return .success
         }
     }
@@ -114,6 +117,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         var t = fresh
         if let local = Downloads.current?.saved[b.id]?.tracks, local.count == fresh.count { t = local }
         let switching = book?.id != b.id   // false when this book is already loaded (resuming from pause)
+        if switching { Log.info(.playback, "Play: book \(b.id), \(t.count) files, \(Downloads.current?.saved[b.id] != nil ? "downloaded" : "streamed"), \(s.server.kind.name)") }
         if book != nil { save(); remember() }
         queue = []; setFinished(b.id, false)
         ReadingList.shared.started(b)
@@ -127,7 +131,12 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
             nowPlaying()
         }
         let mark = marks[b.id]
-        load(min(i ?? mark?.track ?? 0, t.count - 1), at: i == nil ? mark?.seconds ?? 0 : start)
+        let track = min(i ?? mark?.track ?? 0, t.count - 1)
+        var from = i == nil ? mark?.seconds ?? 0 : start
+        SentenceSnap.shared.prepare(b)
+        // Coming back to a book after a while: back up a little, as after any pause.
+        if i == nil, let mark, mark.track == track { from = openingSpot(from, track: track, since: mark.date) }
+        load(track, at: from)
         if switching { remember(started: true) }
         resume()
         save()
@@ -177,18 +186,24 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         } else {
             if Mode.offline {
                 av.replaceCurrentItem(with: nil); playing = false
+                Log.info(.playback, "Not streaming file \(i + 1) of book \(book?.id ?? "?"): offline mode is on and it isn’t downloaded")
                 notice = "Offline mode is on, so only downloaded books play. Turn it off in Settings to stream."
                 return
             }
             let mobile = Net.shared.expensive
             if mobile && !Prefs.d.bool(forKey: "cellStream") {
                 av.replaceCurrentItem(with: nil); playing = false
+                Log.info(.playback, "Not streaming file \(i + 1) of book \(book?.id ?? "?"): streaming on mobile data is off")
                 notice = "Streaming on mobile data is off. Change it in Settings or play a download."
                 return
             }
             // Low data mode streams small on any network; otherwise only mobile data uses the chosen quality.
             let kbps = Mode.lowData ? Mode.lowDataKbps : mobile ? Prefs.d.integer(forKey: "cellQuality") : 0
-            guard let stream = server.streamURL(tracks[i], kbps: kbps) else { return }
+            guard let stream = server.streamURL(tracks[i], kbps: kbps) else {
+                Log.error(.playback, "No stream address for file \(i + 1) of book \(book?.id ?? "?")")
+                return
+            }
+            Log.debug(.playback, "Streaming file \(i + 1) of book \(book?.id ?? "?") at \(kbps == 0 ? "original quality" : "\(kbps) kbps")")
             source = stream
             linkExpiry = server.linkExpiry
         }
@@ -222,23 +237,28 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         }
     }
     private var linkExpiring: Bool { linkExpiry.map { $0.timeIntervalSinceNow < 60 } ?? false }
-    func resume() {
+    // `interruption`: carrying on by itself after a call, Siri or a navigation prompt, which backs up by its own setting.
+    func resume(interruption: Bool = false) {
+        interrupted = false
         // Paused a while: you may have carried on somewhere else.
         if let since = pausedAt, since.timeIntervalSinceNow < -300, let book, let store {
             pausedAt = nil
             Task {
                 await catchUp(book, store: store, wait: 3)
-                if self.book?.id == book.id { resume() }
+                if self.book?.id == book.id { resume(interruption: interruption) }
             }
             return
         }
         if linkExpiring && !renewing { return renewLink(thenPlay: true) }
+        if av.currentItem?.status == .failed { Log.warn(.playback, "Reloading a stream that had failed: \(Log.describe(av.currentItem?.error))") }
         if av.currentItem == nil || av.currentItem?.status == .failed { load(index, at: time) }   // recover a broken stream
         guard av.currentItem != nil else { return }
         pausedAt = nil
         if let end = sleepAt, end <= Date() { sleepAt = nil }   // ran out while paused
-        if paused { seek(max(time - Double(rewind), 0)); paused = false }
-        try? AVAudioSession.sharedInstance().setActive(true)
+        if paused { seek(resumeSpot(afterInterruption: interruption)); paused = false }
+        lastPlayed = nil
+        do { try AVAudioSession.sharedInstance().setActive(true) }
+        catch { Log.warn(.playback, "Couldn’t activate the audio session: \(Log.describe(error))") }
         av.rate = speed; playing = true; nowPlaying()
         updateShake()
     }
@@ -248,11 +268,44 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         updateShake()
         Stats.shared.stopped()
         // Only a real pause is news to the server. Reporting an old one would undo listening done elsewhere.
-        if was { pausedAt = Date(); report(.paused) }
+        if was { pausedAt = Date(); lastPlayed = Date(); report(.paused) }
         nowPlaying()
     }
     func toggle() { playing ? pause() : resume() }
-    func skip(_ s: Double) { seek(min(max(time + s, 0), max(length - 1, 0))) }
+    // With Snap to Sentences on, a skip lands at the start of a sentence, and a skip forward never lands behind you.
+    func skip(_ s: Double) {
+        let target = min(max(time + s, 0), max(length - 1, 0))
+        seek(s < 0 ? snapped(target, inTrack: index) : snapped(target, inTrack: index, after: time))
+    }
+    // Where playback picks up after a pause.
+    private func resumeSpot(afterInterruption: Bool) -> Double {
+        if afterInterruption {
+            return rewindSpot(from: time, track: index, back: Double(Prefs.d.integer(forKey: "autoRewindInterrupt")), toChapterStart: false)
+        }
+        // A book with its own setting always backs up that many seconds.
+        if let fixed = own?.rewind { return rewindSpot(from: time, track: index, back: Double(fixed), toChapterStart: false) }
+        guard Prefs.d.bool(forKey: "autoRewindResume") else { return time }
+        return rewindSpot(from: time, track: index, back: Player.rewind(afterAway: -(lastPlayed ?? Date()).timeIntervalSinceNow), toChapterStart: true)
+    }
+    // The same for opening a book you stopped listening to earlier, `since` when you last heard it.
+    private func openingSpot(_ seconds: Double, track: Int, since date: Date) -> Double {
+        if let fixed = own?.rewind { return rewindSpot(from: seconds, track: track, back: Double(fixed), toChapterStart: false) }
+        guard Prefs.d.bool(forKey: "autoRewindResume") else { return seconds }
+        return rewindSpot(from: seconds, track: track, back: Player.rewind(afterAway: -date.timeIntervalSinceNow), toChapterStart: true)
+    }
+    private func interruption(_ kind: AVAudioSession.InterruptionType, _ options: AVAudioSession.InterruptionOptions) {
+        switch kind {
+        case .began:
+            Log.info(.playback, "Audio interrupted\(playing ? ", pausing" : "")")
+            if playing { interrupted = true; pause() }
+        case .ended:
+            Log.info(.playback, "Interruption ended (iOS says resume: \(options.contains(.shouldResume) ? "yes" : "no"), Shelf paused it: \(interrupted ? "yes" : "no"))")
+            guard interrupted else { return }
+            interrupted = false
+            if options.contains(.shouldResume) { resume(interruption: true) }
+        @unknown default: break
+        }
+    }
     // Only one seek runs at a time; rapid scrubbing just moves the target.
     func seek(_ s: Double) {
         time = s; target = s; lastChapter = nil
@@ -296,7 +349,10 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
 
     private func tick(_ s: Double) {
         guard playing, !seeking, s.isFinite else { return }
-        if av.currentItem?.status == .failed { pause(); notice = "Playback stopped. Press play to retry."; return }
+        if av.currentItem?.status == .failed {
+            Log.error(.playback, "Playback failed in book \(book?.id ?? "?"), file \(index + 1): \(Log.describe(av.currentItem?.error))")
+            pause(); notice = "Playback stopped. Press play to retry."; return
+        }
         time = s
         Stats.shared.tick()
         if linkExpiring { renewLink(thenPlay: false) }
@@ -304,6 +360,11 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         if ticks % 20 == 0 { save() }                  // every 10 s, on the phone
         if ticks % 60 == 0 { report(.playing) }       // every 30 s, to the server
         if ticks % 60 == 30 { downloadNext() }         // every 30 s
+        if ticks % 4 == 0 { SentenceSnap.shared.keepListening(player: self) }   // every 2 s, when Snap to Sentences is on
+        if Prefs.d.bool(forKey: "lockTimeLeft") {      // the time left in the book on the lock screen changes by the minute
+            let minutes = Int(bookLeftAtSpeed / 60)
+            if minutes != lastLeft { lastLeft = minutes; nowPlaying() }
+        }
         let number = span.number
         if let last = lastChapter, last.track == index, last.number != number {
             lastChapter = (index, number)
@@ -395,11 +456,14 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         let c = MPRemoteCommandCenter.shared()
         c.skipBackwardCommand.preferredIntervals = [NSNumber(value: skipBack)]
         c.skipForwardCommand.preferredIntervals = [NSNumber(value: skipForward)]
-        let chapter = span
+        c.changePlaybackPositionCommand.isEnabled = Prefs.d.bool(forKey: "lockSlider")   // Lock Screen Slider
+        let chapter = span, shown = shownTimes
+        var album = book.title
+        if Prefs.d.bool(forKey: "lockTimeLeft") { album += " · " + timeLeftText(bookLeftAtSpeed) }
         var info: [String: Any] = [
-            MPMediaItemPropertyTitle: chapter.title, MPMediaItemPropertyAlbumTitle: book.title,
-            MPMediaItemPropertyArtist: book.author, MPMediaItemPropertyPlaybackDuration: max(chapter.end - chapter.start, 0),
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: max(time - chapter.start, 0),
+            MPMediaItemPropertyTitle: chapter.title, MPMediaItemPropertyAlbumTitle: album,
+            MPMediaItemPropertyArtist: book.author, MPMediaItemPropertyPlaybackDuration: shown.length,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: shown.elapsed,
             MPNowPlayingInfoPropertyPlaybackRate: playing ? speed : 0]
         info[MPMediaItemPropertyArtwork] = artwork
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info

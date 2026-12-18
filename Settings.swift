@@ -6,7 +6,10 @@ enum Prefs {
     static let d = UserDefaults.standard
     static func register() {
         d.register(defaults: ["cellStream": true, "cellQuality": 0, "cellDownloads": false, "skipBack": 15,
-                              "skipForward": 30, "rewind": 0, "speed": 1.0, "syncProgress": true,
+                              "skipForward": 30, "speed": 1.0, "syncProgress": true,
+                              "chapterTime": false, "lockTimeLeft": false, "lockSlider": true,
+                              "autoRewindResume": true, "autoRewindInterrupt": 3, "snapSentences": false,
+                              "autoRefresh": true, "reduceHaptics": false,
                               "downloadQuality": 0, "removeFinished": false, "offline": false, "lowData": false,
                               "autoNext": false, "autoNextAt": 90, "autoClean": false, "autoCleanGB": 5])
     }
@@ -41,7 +44,10 @@ struct OfflineError: LocalizedError {
                 guard let self else { return }
                 let quality = self.expensive != path.isExpensive || self.constrained != path.isConstrained
                 let kind = path.usesInterfaceType(.wifi) ? "wifi" : path.usesInterfaceType(.cellular) ? "cellular" : path.usesInterfaceType(.wiredEthernet) ? "wired" : "other"
-                if self.link != kind || self.online != (path.status == .satisfied) { self.link = kind; self.generation += 1 }
+                if self.link != kind || self.online != (path.status == .satisfied) {
+                    Log.info(.network, "Connection changed: \(path.status == .satisfied ? "online" : "offline"), \(kind)\(path.isExpensive ? ", mobile data or hotspot" : "")\(path.isConstrained ? ", Low Data Mode" : "")")
+                    self.link = kind; self.generation += 1
+                }
                 if self.online != (path.status == .satisfied) { self.online = path.status == .satisfied }
                 if self.expensive != path.isExpensive { self.expensive = path.isExpensive }
                 if self.constrained != path.isConstrained { self.constrained = path.isConstrained }
@@ -53,7 +59,8 @@ struct OfflineError: LocalizedError {
 }
 
 // Settings, ordered by how often each part is reached for: the library you're in, the connection switches
-// you flip on the go, then the everyday listening settings, then setup you rarely touch, with account last.
+// you flip on the go, then the everyday listening settings, then Advanced (setup you rarely touch, server
+// tools and the log), then account, and support at the bottom.
 struct SettingsView: View {
     @Environment(LibraryStore.self) private var store
     @Environment(Player.self) private var player
@@ -118,26 +125,26 @@ struct SettingsView: View {
                 NavigationLink { SiriSettings() } label: { SettingLabel("Siri & Shortcuts", symbol: "waveform", color: .purple) }
                 NavigationLink { WidgetSettings() } label: { SettingLabel("Lock Screen & Widgets", symbol: "square.grid.2x2.fill", color: .cyan) }
             }
-            if store.isOwner {
-                Section {
-                    if let folders = store.server.foldersPath {
-                        NavigationLink { BrowseView(title: "Folders", path: folders) } label: {
-                            SettingLabel("Folders", symbol: "folder.fill", color: .cyan)
-                        }
-                    }
-                    NavigationLink { SuggestedView() } label: { SettingLabel("Suggested collections", symbol: "rectangle.stack.badge.plus", color: .purple) }
-                    NavigationLink { FixAllView() } label: { SettingLabel("Fix matches", symbol: "wand.and.stars", color: .mint) }
-                } header: { Text("Server tools") } footer: { Text("Only you see these, because you own this server.") }
+            Section {
+                NavigationLink { AdvancedSettings() } label: { SettingLabel("Advanced", symbol: "gearshape.2.fill", color: .gray) }
+            } footer: {
+                Text(store.isOwner ? "Library refresh, server tools, storage and logs." : "Library refresh, storage and logs.")
             }
             Section {
-                Button { store.revision += 1 } label: { SettingLabel("Refresh library", symbol: "arrow.clockwise", color: .gray) }
-                    .foregroundStyle(.primary).disabled(offline)
                 Button("Sign out", role: .destructive) { signingOut = true }
             } header: { Text("Account") }
+            Section {
+                ReportIssueButton()
+            } header: { Text("Support") } footer: {
+                Text("Opens an email to Shelf support with your log and iPhone details attached. You’ll see it, and can add to it, before anything is sent.\n\n\(IssueReport.versionText)")
+            }
         }
         .navigationTitle("Settings")
+        .onChange(of: offline) { Log.info(.app, "Offline mode turned \(offline ? "on" : "off")") }
+        .onChange(of: lowData) { Log.info(.app, "Low data mode turned \(lowData ? "on" : "off")") }
         .confirmationDialog("Sign out", isPresented: $signingOut, titleVisibility: .visible) {
             Button("Sign out", role: .destructive) {
+                Log.info(.account, "Signed out from Settings (\(store.server.kind.name))")
                 player.stop(); downloads.removeAll(); player.marks = [:]; player.persist()
                 player.bookmarks = [:]; player.bookPrefs = [:]; player.persistBookData()
                 ReadingList.shared.reset()
@@ -177,7 +184,12 @@ struct PlaybackSettings: View {
     @Environment(Player.self) private var player
     @AppStorage("skipBack") private var back = 15
     @AppStorage("skipForward") private var forward = 30
-    @AppStorage("rewind") private var rewind = 0
+    @AppStorage("chapterTime") private var chapterTime = false
+    @AppStorage("lockTimeLeft") private var lockTimeLeft = false
+    @AppStorage("lockSlider") private var lockSlider = true
+    @AppStorage("autoRewindResume") private var rewindOnResume = true
+    @AppStorage("autoRewindInterrupt") private var rewindInterrupt = 3
+    @AppStorage("snapSentences") private var snap = false
     @AppStorage("syncProgress") private var sync = true
     @AppStorage("finishMinutes") private var finishMinutes = 3
     @AppStorage("shakeSleep") private var shake = true
@@ -189,8 +201,33 @@ struct PlaybackSettings: View {
                 }.accentRefresh()
                 Picker("Skip back", selection: $back) { ForEach([10, 15, 30, 45, 60], id: \.self) { Text("\($0) s").tag($0) } }.accentRefresh()
                 Picker("Skip forward", selection: $forward) { ForEach([10, 15, 30, 45, 60], id: \.self) { Text("\($0) s").tag($0) } }.accentRefresh()
-                Picker("Rewind after pausing", selection: $rewind) { ForEach([0, 5, 10, 30], id: \.self) { Text($0 == 0 ? "Off" : "\($0) s").tag($0) } }.accentRefresh()
-            } footer: { Text("These are the defaults. A book with its own playback settings keeps them. Rewinding a little after a pause helps you pick the story back up.") }
+            } footer: { Text("These are the defaults. A book with its own playback settings keeps them.") }
+            Section {
+                Toggle("Use Chapter Time", isOn: $chapterTime)
+                Toggle("Time Remaining on Lock Screen", isOn: $lockTimeLeft)
+                Toggle("Lock Screen Slider", isOn: $lockSlider)
+            } header: { Text("Playback Time") } footer: {
+                Text("Use Chapter Time shows the time within each chapter in the player and on the lock screen. When it’s off, they show your progress through the whole book. Time Remaining on Lock Screen adds how much of the book is left, at your speed. Lock Screen Slider lets you drag the lock screen’s progress bar to move around.")
+            }
+            Section {
+                Toggle("On Resume", isOn: $rewindOnResume)
+                Stepper(value: $rewindInterrupt, in: 0...30) {
+                    HStack {
+                        Text("After Interruptions")
+                        Spacer()
+                        Text(rewindInterrupt == 0 ? "Off" : "\(rewindInterrupt) s").foregroundStyle(.secondary).monospacedDigit()
+                    }
+                }
+            } header: { Text("Automatic Rewind") } footer: {
+                Text("On Resume backs up a short way when you press play, more the longer it’s been since you last listened. Close to the start of a chapter, it resumes from the start of that chapter. After Interruptions backs up when a call, Siri or a navigation prompt ends and your book carries on by itself. A book with its own rewind setting keeps it.")
+            }
+            Section {
+                Toggle("Snap to Sentences", isOn: $snap)
+                    .onChange(of: snap) { if snap { Task { _ = await Hearing.authorized() } } }
+            } footer: {
+                Text("If a book is transcribed, skips and automatic rewinds land at the start of a nearby sentence. Turning this on starts live transcription for a book that hasn’t been transcribed, so its text is written out as you listen."
+                     + (snap ? (LiveText.shared.status.map { " " + $0 } ?? "") : ""))
+            }
             Section {
                 Toggle("Shake to extend", isOn: $shake).onChange(of: shake) { player.updateShake() }
             } header: { Text("Sleep timer") } footer: { Text("Shake your phone in the last minute to start the timer over, or to hear one more chapter.") }
@@ -201,6 +238,7 @@ struct PlaybackSettings: View {
                 }.accentRefresh()
             } header: { Text("Progress") } footer: { Text("Syncing keeps your place the same in \(store.server.kind.name) and on your other devices.") }
         }
+        .onChange(of: "\(chapterTime) \(lockTimeLeft) \(lockSlider)") { player.refresh() }   // redraws the lock screen
         .navigationTitle("Playback").navigationBarTitleDisplayMode(.inline)
     }
 }
@@ -317,6 +355,7 @@ struct AppearanceSettings: View {
     @AppStorage("theme") private var theme = "system"
     @AppStorage("accent") private var accent = "Plum"
     @AppStorage("coverSize") private var coverSize = 150.0
+    @AppStorage("reduceHaptics") private var reduceHaptics = false
     var body: some View {
         Form {
             Section {
@@ -326,6 +365,11 @@ struct AppearanceSettings: View {
                 Picker("Cover size", selection: $coverSize) { Text("Small").tag(100.0); Text("Medium").tag(150.0); Text("Large").tag(220.0) }.accentRefresh()
             }
             Section("Accent color") { ColorRow(selection: $accent) }
+            Section {
+                Toggle("Reduce Haptics", isOn: $reduceHaptics)
+            } footer: {
+                Text("Turns off the vibrations Shelf adds itself, such as when you slide along the A–Z index. Standard iOS controls follow your iPhone’s System Haptics setting.")
+            }
         }
         .navigationTitle("Appearance").navigationBarTitleDisplayMode(.inline)
     }

@@ -20,7 +20,10 @@ import SwiftUI
         if let local = downloads.saved[book.id]?.tracks { tracks = local }
         else if Mode.offline { throw ShelfError.offline }
         else {
-            do { tracks = try await store.server.tracks(book) } catch { throw ShelfError.unreachable }
+            do { tracks = try await store.server.tracks(book) } catch {
+                Log.warn(.siri, "Siri couldn’t load tracks for book \(book.id): \(Log.describe(error))")
+                throw ShelfError.unreachable
+            }
         }
         // Listening done elsewhere counts, even though no screen has asked the server about it yet.
         await player.catchUp(book, store: store, wait: 6)

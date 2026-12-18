@@ -43,7 +43,9 @@ phone and your server.
 - Sort by Author to browse authors and their books
 - Bookmarks with notes: save a spot, write down why, and jump back to it
 - Any book can have its own speed, skip times, rewind and sound settings
-- Backs up a few seconds when you hit play after a pause
+- Automatic rewind: backs up when you hit play after a pause (more the longer you were away, or to the start of the chapter if you were near it), and after calls, Siri or navigation prompts
+- Show your progress through the whole book or through the chapter, in the player and on the lock screen, with optional time remaining
+- Snap to Sentences: skips and rewinds land at the start of a sentence, using the book's transcript or live transcription
 - Chapters inside M4B files, with a chapter list
 - Sleep timer by minutes or end of chapter, with a fade out and shake to extend
 - AirPlay, lock screen controls
@@ -62,6 +64,7 @@ phone and your server.
 - Listening stats: time per day, streaks, books finished this year and time left in each series
 - A listening log, so if you skip somewhere by accident you can get back
 - Up Next queue
+- A log kept on the phone for tracking down problems, which you can read or export in Settings › Advanced, and a Report an issue button at the bottom of Settings that emails support with the log attached
 - Siri and Shortcuts: "Resume Shelf", "Play Mistborn in Shelf", "Pause Shelf", sleep timer, skip back and forward
 
 </td>
@@ -254,6 +257,9 @@ It's all SwiftUI, with no third-party packages.
 | `Settings.swift` | Settings, offline and low data modes, connection checks |
 | `Actions.swift`, `Organize.swift`, `Manage.swift` | Book menus, collections, matching, deleting |
 | `Match.swift`, `Extras.swift`, `Info.swift` | Catalog lookups, editing, listening log, car mode, file info |
+| `Log.swift` | The log: what gets written, how it's kept small and private, and crash reports from iOS |
+| `Advanced.swift` | Settings › Advanced, the log viewer and export, and the Report an issue row |
+| `Report.swift` | The report email, and the "Encountered Critical Error" prompt that offers to send it |
 
 A few things worth knowing if you dig in:
 
@@ -265,7 +271,12 @@ A few things worth knowing if you dig in:
 
 ## Privacy
 
-No analytics, no tracking, and no Shelf server. The app only connects to:
+No analytics, no tracking, and no Shelf server. Shelf keeps a log of what it's doing on the phone, to help find
+problems. It stays there unless you export it or tap **Report an issue**, which opens an email you can read and
+change before sending. Passwords, sign-in tokens and server addresses are removed from it, and books are noted by
+number rather than title. Each day starts a fresh log, and you can clear it any time in Settings › Advanced.
+
+The app only connects to:
 
 - **Your Plex server**, for books, covers and progress
 - **plex.tv**, to sign in and find your servers
@@ -309,6 +320,25 @@ With a free Apple ID the app expires after 7 days. Sideloadly can refresh it for
 wipe your downloads.
 
 </details>
+
+## Logging
+
+Use `Log` anywhere in the app:
+
+```swift
+Log.info(.playback, "Started book \(book.id)")
+Log.warn(.network, "Request failed: \(Log.describe(error))")
+Log.error(.download, "Download failed: \(Log.describe(error))")
+Log.debug(.network, "…")   // only kept while Settings › Advanced › Detailed logging is on
+```
+
+Log book ids, not titles, and never log tokens or passwords (anything that looks like one is stripped anyway).
+The log is two files of up to 768 KB each in Application Support/Logs. Each day starts a fresh one; yesterday's
+is kept until the next day.
+
+For something the app can't recover from, use `Log.critical`. It's logged like an error and pops up "Encountered
+Critical Error. Send report to developer?", which opens the same email as Report an issue. It asks at most once
+every six hours, and people can turn it off in Settings › Advanced.
 
 ## Contributing
 

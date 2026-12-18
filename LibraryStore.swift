@@ -58,6 +58,7 @@ import Observation
     }
 
     func choose(_ l: Library) {
+        Log.info(.library, "Chose a Plex library")
         plex.choose(l)
         server = plex
         UserDefaults.standard.set(server.kind.rawValue, forKey: "serverKind")

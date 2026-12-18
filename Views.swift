@@ -11,9 +11,10 @@ import SwiftUI
         // Keep cover art on the phone instead of fetching it again each time a screen appears.
         URLCache.shared = URLCache(memoryCapacity: 50_000_000, diskCapacity: 300_000_000)
         // Set up here because a widget button can launch Shelf in the background, with no screens.
-        MainActor.assumeIsolated { WidgetSync.connect() }
+        MainActor.assumeIsolated { Log.start(); WidgetSync.connect() }
     }
     @AppStorage("accent") private var accent = "Plum"
+    @Environment(\.scenePhase) private var scenePhase
     // Also recolors the tab bar and toolbar buttons that are already on screen.
     private func applyTint() {
         let color = UIColor(palette[accent] ?? .blue)
@@ -27,8 +28,9 @@ import SwiftUI
             .environment(store).environment(player).environment(downloads)
             .preferredColorScheme(theme == "light" ? .light : theme == "dark" ? .dark : nil)
             .tint(palette[accent])
-            .onAppear { applyTint() }
+            .onAppear { applyTint(); CriticalPrompt.showIfPending() }
             .onChange(of: accent) { applyTint(); player.refresh() }
+            .onChange(of: scenePhase) { Log.scene(scenePhase) }
         }
     }
 }
@@ -79,7 +81,7 @@ struct SetupView: View {
     private func run(_ work: @escaping () async throws -> Void) {
         Task {
             busy = true; error = nil
-            do { try await work() } catch { self.error = "Couldn’t reach Plex. \(error.localizedDescription)" }
+            do { try await work() } catch { Log.error(.account, "Plex setup step failed: \(Log.describe(error))"); self.error = "Couldn’t reach Plex. \(error.localizedDescription)" }
             busy = false
         }
     }
@@ -104,6 +106,7 @@ struct LibraryView: View {
     @Environment(Player.self) private var player
     @Environment(Downloads.self) private var downloads
     @AppStorage("offline") private var offline = false
+    @AppStorage("autoRefresh") private var autoRefresh = true
     @State private var askOffline = false   // "You're offline. Turn on offline mode?"
     @State private var askOnline = false    // "You're back online. Turn it off?"
     @State private var asked = false        // asked already while this connection is down
@@ -224,6 +227,14 @@ struct LibraryView: View {
                 player.refresh()
                 downloads.trimIfLow(player)
                 Task { await player.sync(store, books: Array(store.known.values), force: false) }
+                refreshIfDue()
+            }
+        }
+        // While Shelf stays open, look for new books now and then.
+        .task(id: autoRefresh) {
+            while autoRefresh && !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(15 * 60))
+                if phase == .active { refreshIfDue() }
             }
         }
         .alert("Remove this download?", isPresented: Binding(get: { player.removal != nil }, set: { if !$0 { player.removal = nil } }), presenting: player.removal) { b in
@@ -266,6 +277,12 @@ struct LibraryView: View {
             Text("Turn off offline mode to see your whole library and sync your listening progress?")
         }
     }
+    // Settings › Automatic Library Refresh: reloads the library when it was last loaded a while ago.
+    private func refreshIfDue() {
+        guard autoRefresh, !offline, Net.shared.online, !loading else { return }
+        guard Date().timeIntervalSince1970 - Prefs.d.double(forKey: "libraryRefreshed") > 15 * 60 else { return }
+        Task { await load() }
+    }
     // Asks once per lost connection. Returns false if it didn't ask.
     @discardableResult private func offerOffline() -> Bool {
         guard !offline, !asked else { return false }
@@ -281,6 +298,7 @@ struct LibraryView: View {
             error = nil; loading = false
             return
         }
+        Prefs.d.set(Date().timeIntervalSince1970, forKey: "libraryRefreshed")
         // Every track's file path, kept from last time and refreshed below (it can be several megabytes).
         var paths = store.cachedPaths()
         do {
@@ -305,7 +323,12 @@ struct LibraryView: View {
             // The library shows first. The fresh file list comes after, and rebuilds series when it arrives.
             // Low data mode keeps the one it already has.
             if !Mode.lowData, let fresh = try? await store.freshPaths() { paths = fresh; publish() }
-        } catch { if !offline && !offerOffline() { player.notice = "Can’t reach your server. Downloaded books still play." } }
+        } catch {
+            // A reply the app can't read means the server and Shelf disagree about the format; that's a bug, not a bad connection.
+            if error is DecodingError { Log.critical(.library, "Couldn’t read the library the server sent: \(error)") }
+            else { Log.error(.library, "Loading the library failed: \(Log.describe(error))") }
+            if !offline && !offerOffline() { player.notice = "Can’t reach your server. Downloaded books still play." }
+        }
         loading = false
         await store.server.refreshAccount()
         store.remember(title: try? await store.server.libraries().first { $0.id == store.server.libraryID }?.title)
@@ -489,6 +512,7 @@ struct NowPlayingView: View {
     @State private var drag: Double?
     @State private var panel: String?
     @State private var noting: PinnedSpot?
+    @AppStorage("chapterTime") private var chapterTime = true   // redraws the bar when Use Chapter Time changes
 
     var body: some View {
         if let book = player.book, player.tracks.indices.contains(player.index) {
@@ -554,16 +578,18 @@ struct NowPlayingView: View {
     }
 
     private func controls(_ book: Item) -> some View {
-        let chapter = player.span, chapterLength = max(chapter.end - chapter.start, 0)
-        let elapsed = drag ?? min(max(player.time - chapter.start, 0), chapterLength)
+        // The bar covers the chapter or the whole book, as set in Settings › Playback › Use Chapter Time.
+        let _ = chapterTime
+        let chapter = player.span, shown = player.shownTimes
+        let elapsed = drag ?? shown.elapsed
         return VStack(spacing: 26) {
             heading(book, chapter)
             VStack(spacing: 4) {
-                Slider(value: Binding(get: { elapsed }, set: { drag = $0 }), in: 0...max(chapterLength, 1)) { editing in
-                    if !editing, let d = drag { player.remember(); player.seek(chapter.start + min(d, max(chapterLength - 1, 0))); drag = nil }
+                Slider(value: Binding(get: { elapsed }, set: { drag = $0 }), in: 0...max(shown.length, 1)) { editing in
+                    if !editing, let d = drag { player.remember(); player.seekShown(d); drag = nil }
                 }
                 HStack {
-                    Text(clock(elapsed)); Spacer(); Text("-" + clock(chapterLength - elapsed))
+                    Text(clock(elapsed)); Spacer(); Text("-" + clock(shown.length - elapsed))
                 }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
             transport
@@ -813,7 +839,7 @@ struct AddSourceView: View {
     private func run(_ work: @escaping () async throws -> Void) {
         Task {
             busy = true; error = nil
-            do { try await work() } catch { self.error = "Couldn’t reach that server. \(error.localizedDescription)" }
+            do { try await work() } catch { Log.error(.account, "Server sign-in step failed: \(Log.describe(error))"); self.error = "Couldn’t reach that server. \(error.localizedDescription)" }
             busy = false
         }
     }

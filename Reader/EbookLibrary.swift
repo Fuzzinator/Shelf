@@ -195,7 +195,7 @@ struct EbookSetup: View {
                 do {
                     try library.add(from: try result.get(), for: book)
                     if let url = library.url(for: book.id) { opened(url) }
-                } catch { self.error = error.localizedDescription }
+                } catch { Log.error(.reader, "Adding an ebook from a file failed: \(Log.describe(error))"); self.error = error.localizedDescription }
             }
             .alert("Couldn’t add the ebook", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
                 Button("OK") {}
@@ -213,7 +213,7 @@ struct EbookSetup: View {
         do {
             try await library.add(c, for: book)
             if let url = library.url(for: book.id) { opened(url) }
-        } catch { self.error = error.localizedDescription }
+        } catch { Log.error(.reader, "Adding an ebook from a catalog failed: \(Log.describe(error))"); self.error = error.localizedDescription }
     }
     private func fetch() async {
         working = true
@@ -221,7 +221,7 @@ struct EbookSetup: View {
         do {
             try await library.fetch(for: book, from: store.server)
             if let url = library.url(for: book.id) { opened(url) }
-        } catch { self.error = error.localizedDescription }
+        } catch { Log.error(.reader, "Fetching the ebook from the server failed: \(Log.describe(error))"); self.error = error.localizedDescription }
     }
 }
 

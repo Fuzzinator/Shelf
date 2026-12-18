@@ -443,7 +443,7 @@ struct Scrubber: View {
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { g in
                     let i = min(max(Int(g.location.y / (geo.size.height / Double(letters.count))), 0), letters.count - 1)
-                    if i != active { active = i; tick.selectionChanged(); pick(letters[i]) }
+                    if i != active { active = i; Haptics.selection(tick); pick(letters[i]) }
                 }
                 .onEnded { _ in active = nil; end() })
         }

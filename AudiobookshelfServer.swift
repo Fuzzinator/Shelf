@@ -152,10 +152,18 @@ import Observation
         return c.url!
     }
     private nonisolated static func send(_ request: URLRequest) async throws -> Data {
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-        guard 200..<300 ~= http.statusCode else { throw ServerError(status: http.statusCode) }
-        return data
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+            guard 200..<300 ~= http.statusCode else { throw ServerError(status: http.statusCode) }
+            Log.debug(.network, "Audiobookshelf \(request.httpMethod ?? "GET") \(request.url?.path ?? "") ok")
+            return data
+        } catch {
+            if (error as? URLError)?.code != .cancelled {
+                Log.warn(.network, "Audiobookshelf \(request.httpMethod ?? "GET") \(request.url?.path ?? "") failed: \(Log.describe(error))")
+            }
+            throw error
+        }
     }
     @discardableResult
     private func call(_ method: String = "GET", _ path: String, _ query: [String: String] = [:], json: Any? = nil,
@@ -179,6 +187,7 @@ import Observation
         }
         do { return try await attempt() }
         catch let e as ServerError where e.status == 401 {
+            Log.info(.account, "Audiobookshelf session was refused; renewing it")
             try await renew(id)
             return try await attempt()
         }

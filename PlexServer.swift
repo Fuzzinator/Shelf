@@ -98,7 +98,21 @@ struct Server: Decodable, Identifiable {
         }
         return c.url ?? u
     }
+    // Every request goes through here, so this is where failures are written to the log.
     private func data(_ u: URL, method: String = "GET", timeout: Double = 30, jpeg: Data? = nil) async throws -> Data {
+        let started = Date()
+        do {
+            let d = try await fetchData(u, method: method, timeout: timeout, jpeg: jpeg)
+            Log.debug(.network, "Plex \(method) \(u.path) ok in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
+            return d
+        } catch {
+            if !(error is OfflineError), !(error is CancellationError), (error as? URLError)?.code != .cancelled {
+                Log.warn(.network, "Plex \(method) \(u.path) failed after \(Int(Date().timeIntervalSince(started) * 1000)) ms: \(Log.describe(error))")
+            }
+            throw error
+        }
+    }
+    private func fetchData(_ u: URL, method: String = "GET", timeout: Double = 30, jpeg: Data? = nil) async throws -> Data {
         if Mode.offline { throw OfflineError() }
         guard u.host != tv.host else { return try await raw(u, method: method, timeout: timeout, jpeg: jpeg) }
         if Date().timeIntervalSince(lastGood) > 90 { await validate() }
@@ -107,6 +121,7 @@ struct Server: Decodable, Identifiable {
             lastGood = Date()
             return d
         } catch let e as URLError where Self.unreachable.contains(e.code) {
+            Log.info(.network, "Plex server didn’t answer (\(Log.describe(e))); looking for a working address")
             await validate(force: true)
             guard Date().timeIntervalSince(lastGood) < 5 else { throw e }   // nothing answered
             let d = try await raw(moved(u), method: method, timeout: timeout, jpeg: jpeg)
@@ -128,6 +143,7 @@ struct Server: Decodable, Identifiable {
             let p: Pin? = try? await get(url(tv, "/api/v2/pins/\(pin.id)"))
             if let t = p?.authToken {
                 accountToken = t
+                Log.info(.account, "Signed in to Plex")
                 UserDefaults.standard.set(t, forKey: "account")
                 return
             }

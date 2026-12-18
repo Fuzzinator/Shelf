@@ -264,7 +264,7 @@ struct TranscriptWork: Codable { var windows: Int; var done: Int; var words: [TW
             try EbookLibrary.shared.add(downloaded: out, for: book)
             if complete { Self.discard(book.id) }
             return complete ? "Done. Open Read along to follow the text." : "Made text from the part that was done. Carry on later to add the rest."
-        } catch { return error.localizedDescription }
+        } catch { Log.error(.reader, "Saving transcribed text failed: \(Log.describe(error))"); return error.localizedDescription }
     }
 
     // Chapter names and starts across the whole book, from what the audiobook says about itself.

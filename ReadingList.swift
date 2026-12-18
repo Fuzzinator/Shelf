@@ -82,6 +82,7 @@ import SwiftUI
             }
             syncError = nil
         } catch {
+            Log.warn(.sync, "Reading list sync failed: \(Log.describe(error))")
             syncError = "Couldn’t reach \(server.kind.name). Changes are kept here and sent when it can."
         }
     }
