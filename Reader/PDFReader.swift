@@ -204,7 +204,7 @@ struct PDFReaderView: View {
     private func followAudio() {
         guard let model, let along, along.isReady, !noText, listening, let seconds = player.bookSeconds else { return }
         Task { await sync.auto(book: book, player: player, along: along, locale: locale) }
-        let sig = "\(player.tracks.count)-\(player.chapters.count)-\(Int(player.bookDuration))"
+        let sig = "\(along.lead)-\(player.tracks.count)-\(player.chapters.count)-\(Int(player.bookDuration))"
         if sig != signature { along.rebuild(audio: player.audioChapters(), duration: player.bookDuration); signature = sig; shown = "" }
         guard model.following else { return }
         let target = along.page(forWord: along.word(at: seconds))

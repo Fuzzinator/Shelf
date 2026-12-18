@@ -124,6 +124,7 @@ struct LibraryView: View {
         var members: Set<String> = []
         var lists: [[String]] = []
         var names: [String] = []
+        var keys: [String] = []
         for c in (try? await store.server.browse(store.server.collectionsPath)) ?? [] {
             var list: [String] = []
             for n in (try? await store.server.browse(c.key)) ?? [] {
@@ -131,11 +132,13 @@ struct LibraryView: View {
             }
             lists.append(list)
             names.append(c.title)
+            keys.append(c.key)
         }
         store.searchText = text
         store.collected = members
         store.collectionBooks = lists
         store.collectionNames = names
+        store.collectionKeys = keys
     }
     private var tabs: some View {
         TabView(selection: Binding(get: { tab == 4 ? 3 : tab }, set: { tab = $0 })) {
@@ -524,6 +527,9 @@ struct NowPlayingView: View {
             .fullScreenCover(isPresented: Binding(get: { panel == "reader" }, set: { if !$0 { panel = nil } })) {
                 if let url = EbookLibrary.shared.url(for: book.id) { ReaderView(book: book, url: url) }
             }
+            .fullScreenCover(isPresented: Binding(get: { panel == "live" }, set: { if !$0 { panel = nil } })) {
+                LiveTextView(book: book, locale: Hearing.locale(for: BookLanguage.normalize(book.language) ?? store.languages[book.id]))
+            }
             .fullScreenCover(isPresented: Binding(get: { panel == "car" }, set: { if !$0 { panel = nil } })) { CarMode() }
             .background { Cover(book: book).scaledToFill().blur(radius: 80).opacity(0.35).ignoresSafeArea() }
         }
@@ -536,7 +542,7 @@ struct NowPlayingView: View {
                 .accessibilityLabel("Close")
             Spacer()
             Menu {
-                Button("Read along", systemImage: "book") { panel = EbookLibrary.shared.has(book.id) ? "reader" : "ebook" }
+                Button("Read along", systemImage: "book") { panel = LiveText.preferred(book.id) ? "live" : EbookLibrary.shared.has(book.id) ? "reader" : "ebook" }
                 Button("Chapters", systemImage: "list.bullet") { panel = "chapters" }
                 Button("Bookmarks", systemImage: "bookmark") { panel = "bookmarks" }
                 Button("Playback settings", systemImage: "slider.horizontal.3") { panel = "prefs" }

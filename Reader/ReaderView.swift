@@ -25,7 +25,7 @@ struct TextReaderView: View {
     @State private var signature = ""      // what the chapter matching was last worked out from
     @State private var sync = SpeechSync()
     @State private var exact = false       // the book has its own sentence timings
-    private let tick = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
+    private let tick = Timer.publish(every: 0.2, on: .main, in: .common).autoconnect()
 
     private var look: ReaderLook { ReaderLook(size: size, theme: theme, font: font, dark: scheme == .dark) }
     private var listening: Bool { player.book?.id == book.id }
@@ -100,9 +100,9 @@ struct TextReaderView: View {
     // MARK: Following the narration
 
     private func followAudio() {
-        guard let model, let along, along.isReady, listening, let seconds = player.bookSeconds else { return }
+        guard let model, let along, along.isReady, listening, let seconds = player.liveBookSeconds else { return }
         Task { await sync.auto(book: book, player: player, along: along, locale: locale) }
-        let sig = "\(player.tracks.count)-\(player.chapters.count)-\(Int(player.bookDuration))"
+        let sig = "\(along.lead)-\(player.tracks.count)-\(player.chapters.count)-\(Int(player.bookDuration))"
         if sig != signature {
             along.rebuild(audio: player.audioChapters(), duration: player.bookDuration, tracks: player.trackSpans())
             exact = along.exact
@@ -110,7 +110,7 @@ struct TextReaderView: View {
         }
         guard model.following, !model.loading else { return }
         // A narrated book names the sentence outright.
-        if along.exact, let sentence = along.sentence(at: seconds) {
+        if along.exact, let sentence = along.sentence(at: seconds + 0.3) {
             if sentence.page != model.spine { model.open(sentence.page, fragment: sentence.fragment); shown = ""; return }
             let key = "\(sentence.page)#\(sentence.fragment)"
             guard key != shown else { return }

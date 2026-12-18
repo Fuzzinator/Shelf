@@ -14,6 +14,8 @@ struct BrowseView: View {
     @State private var search = ""
     var showDownloads = false
     @State private var inspecting: Item?
+    @State private var reordering = false
+    @State private var reordered = 0   // the order is kept in settings, which aren't observed
     @State private var pick: Pick?
     @State private var matching: Item?
     @State private var doomed: Doomed?
@@ -29,8 +31,17 @@ struct BrowseView: View {
         store.server.collectionID(in: path)
     }
 
+    // A collection's books, in series order or the order you've put them in.
+    private var orderedNodes: [Node] {
+        guard collectionID != nil else { return nodes }
+        _ = reordered
+        let books = nodes.compactMap { n in n.ratingKey.flatMap { store.known[$0] } ?? n.item }
+        let order = CollectionOrder.sorted(books, at: path).map(\.id)
+        let place = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+        return nodes.sorted { (place[$0.ratingKey ?? ""] ?? .max) < (place[$1.ratingKey ?? ""] ?? .max) }
+    }
     private var shownNodes: [Node] {
-        let found = nodes.filter { search.isEmpty || $0.title.localizedStandardContains(search) || $0.fileName.localizedStandardContains(search) }
+        let found = orderedNodes.filter { search.isEmpty || $0.title.localizedStandardContains(search) || $0.fileName.localizedStandardContains(search) }
         // The Collections page is in A–Z order, so the scrubber can jump through it.
         return showDownloads ? found.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending } : found
     }
@@ -52,6 +63,9 @@ struct BrowseView: View {
         .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
         .toolbar {
             if showDownloads { NavigationLink(value: DownloadsRoute(onlyCollected: true)) { DownloadBadge() } }
+            if collectionID != nil && nodes.count > 1 {
+                Button { reordering = true } label: { Image(systemName: "arrow.up.arrow.down") }.accessibilityLabel("Reorder")
+            }
             if tiles {
                 Menu { LayoutPicker(layout: $layout) } label: { Image(systemName: layout == "grid" ? "square.grid.2x2" : "list.bullet") }
                     .accessibilityLabel("View as")
@@ -66,6 +80,9 @@ struct BrowseView: View {
             Button("Delete", role: .destructive) { change { try await store.server.deleteCollection(id) } }
             Button("Cancel", role: .cancel) {}
         } message: { _ in Text("Are you sure? This cannot be undone. Your books and files are not deleted.") }
+        .sheet(isPresented: $reordering, onDismiss: { reordered += 1 }) {
+            ReorderSheet(path: path, books: orderedNodes.compactMap { n in n.ratingKey.flatMap { store.known[$0] } ?? n.item })
+        }
         .sheet(item: $coverFor) { c in
             NavigationStack {
                 Form { CoverEditor(id: c.ratingKey ?? "", thumb: c.thumb) }
@@ -226,8 +243,8 @@ struct BrowseView: View {
     private func playCollection(_ c: Node) {
         Task {
             do {
-                let books = try await store.server.browse(c.key).filter { $0.type == "album" }
-                    .compactMap { n in n.ratingKey.flatMap { store.known[$0] } ?? n.item }
+                let books = CollectionOrder.sorted(try await store.server.browse(c.key).filter { $0.type == "album" }
+                    .compactMap { n in n.ratingKey.flatMap { store.known[$0] } ?? n.item }, at: c.key)
                 guard !books.isEmpty else { player.notice = "No books in this collection."; return }
                 let start = books.firstIndex { player.marks[$0.id] != nil } ?? 0
                 player.play(books[start], tracks: try await store.server.tracks(books[start]), store: store)

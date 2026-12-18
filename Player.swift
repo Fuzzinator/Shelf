@@ -146,6 +146,14 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         guard !Mode.offline, let server = store?.server else { return nil }
         return server.streamURL(tracks[i], kbps: 0)
     }
+    // Seconds into the book right now, read from the audio itself. `time` only moves twice a second, which is
+    // too coarse for marking the sentence being said.
+    var liveBookSeconds: Double? {
+        guard let coarse = bookSeconds else { return nil }
+        let now = av.currentTime().seconds
+        guard playing, !seeking, now.isFinite, abs(now - time) < 2 else { return coarse }
+        return coarse - time + now
+    }
     // Which file, and how far into it, a number of seconds into the whole book falls at.
     func trackTime(atBookSeconds seconds: Double) -> (index: Int, time: Double)? {
         var offset = 0.0

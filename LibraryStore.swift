@@ -24,6 +24,7 @@ import Observation
     var collected: Set<String> = []
     var collectionBooks: [[String]] = []   // each collection's books, in the collection's order
     var collectionNames: [String] = []     // in the same order
+    var collectionKeys: [String] = []      // likewise, for looking up an order you've set
     var revision = 0   // bumped after an edit so screens reload
     var known: [String: Item] = [:]   // books with their cleaned titles
     var languages: [String: String] = [:]   // each book's language code, where it's known
@@ -76,7 +77,7 @@ import Observation
         server.use(s)
         UserDefaults.standard.set(s.server, forKey: "activeServer")
         skippedMatches = UserDefaults.standard.stringArray(forKey: Scope.key("skippedMatches")) ?? []
-        known = [:]; searchText = [:]; collected = []; collectionBooks = []; collectionNames = []; suggestions = []; authorNames = [:]; languages = [:]
+        known = [:]; searchText = [:]; collected = []; collectionBooks = []; collectionNames = []; collectionKeys = []; suggestions = []; authorNames = [:]; languages = [:]
     }
     // Adds (or refreshes) an Audiobookshelf library after signing in. The caller switches to it.
     func add(_ library: Library, onAudiobookshelf id: String) -> Source? {
@@ -121,20 +122,14 @@ import Observation
         return stored.mapValues { $0.compactMap { $0.count == 2 ? (file: $0[0], title: $0[1]) : nil } }
     }
 
-    // The next book to read after this one, from a collection it's in. Series numbers ("Book 3") set the
-    // order when Shelf found them; otherwise it's the collection's own order. Books `skip` says no to
-    // (finished ones) are passed over.
+    // The next book to read after this one, from a collection it's in, in the order the collection is shown.
+    // Books `skip` says no to (finished ones) are passed over.
     func nextInCollection(after id: String, skip: (Item) -> Bool) -> Item? {
-        func number(_ b: Item) -> Double? { b.place?.components(separatedBy: "· Book ").last.flatMap { Double($0) } }
-        for list in collectionBooks where list.contains(id) {
-            let books = list.compactMap { known[$0] }
-            guard let current = books.first(where: { $0.id == id }) else { continue }
-            let after: [Item]
-            if let n = number(current), books.filter({ number($0) != nil }).count > 1 {
-                after = books.filter { (number($0) ?? -1) > n }.sorted { (number($0) ?? 0) < (number($1) ?? 0) }
-            } else {
-                after = Array(books.drop { $0.id != id }.dropFirst())
-            }
+        for (i, list) in collectionBooks.enumerated() where list.contains(id) {
+            var books = list.compactMap { known[$0] }
+            if collectionKeys.indices.contains(i) { books = CollectionOrder.sorted(books, at: collectionKeys[i]) }
+            guard books.contains(where: { $0.id == id }) else { continue }
+            let after = Array(books.drop { $0.id != id }.dropFirst())
             if let next = after.first(where: { !skip($0) }) { return next }
         }
         return nil

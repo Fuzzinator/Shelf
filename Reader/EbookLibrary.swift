@@ -41,6 +41,7 @@ enum EbookError: LocalizedError {
     func add(downloaded temp: URL, for book: Item) throws { try store(copying: temp, for: book) }
 
     private func store(copying source: URL, for book: Item) throws {
+        defer { if has(book.id) { LiveText.setPreferred(false, book.id) } }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let ext = source.pathExtension.lowercased()
         let name = UUID().uuidString + "." + ext
@@ -105,20 +106,26 @@ struct EbookButton: View {
     let book: Item
     @State private var reading: ReaderTarget?
     @State private var setup = false
+    @State private var live = false
+    @Environment(LibraryStore.self) private var store
     private let library = EbookLibrary.shared
 
     var body: some View {
         let url = library.url(for: book.id)
+        let _ = (reading == nil, setup, live)   // look again after any of these closes
+        let useLive = LiveText.preferred(book.id)
         Menu {
             Button(url == nil ? "Add ebook…" : "Manage ebook…", systemImage: "books.vertical") { setup = true }
+            if useLive, let url { Button("Read the ebook", systemImage: "book") { LiveText.setPreferred(false, book.id); reading = ReaderTarget(url: url) } }
         } label: {
-            Label(url == nil ? "Add ebook" : "Read along", systemImage: url == nil ? "book.closed" : "book")
+            Label(url == nil && !useLive ? "Add ebook" : "Read along", systemImage: url == nil && !useLive ? "book.closed" : "book")
         } primaryAction: {
-            if let url { reading = ReaderTarget(url: url) } else { setup = true }
+            if useLive { live = true } else if let url { reading = ReaderTarget(url: url) } else { setup = true }
         }
         .buttonStyle(.borderless)
         .sheet(isPresented: $setup) { EbookSetup(book: book) { url in setup = false; reading = ReaderTarget(url: url) } }
         .fullScreenCover(item: $reading) { ReaderView(book: book, url: $0.url) }
+        .fullScreenCover(isPresented: $live) { LiveTextView(book: book, locale: Hearing.locale(for: BookLanguage.normalize(book.language) ?? store.languages[book.id])) }
     }
 }
 
@@ -143,7 +150,7 @@ struct EbookSetup: View {
         NavigationStack {
             Form {
                 if let url = library.url(for: book.id) {
-                    Section { Button("Read along", systemImage: "book") { opened(url) } }
+                    Section { Button("Read along", systemImage: "book") { LiveText.setPreferred(false, book.id); opened(url) } }
                 }
                 Section {
                     if store.server.ebookURL(book) != nil {
@@ -316,7 +323,7 @@ struct EbookSettings: View {
                     }
                     .onDelete { for i in $0 {
                         let e = unfinished[i]
-                        if e.isLive { LiveText.shared.clear(e.book) } else { Transcriber.discard(e.book.id) }
+                        if e.isLive { LiveText.shared.clear(e.book) } else { Transcriber.shared.abandon(e.book.id) }
                         refresh += 1
                     } }
                 } header: { Text("Text in progress") } footer: { Text("Text Shelf has started writing out from the audio. Swipe to delete it. To carry on, open the book’s ebook setup.") }

@@ -11,6 +11,7 @@ import SwiftUI
     private(set) var paragraphs: [Paragraph] = []
     private(set) var status: String?
     private(set) var ahead = 0.0              // seconds of text ready beyond where you are
+    private(set) var fromDownload: Bool?      // whether the last stretch was read from the downloaded file
     @ObservationIgnored private var words: [TWord] = []
     @ObservationIgnored private var covered: [[Double]] = []   // stretches of the book already heard, as [start, end]
     @ObservationIgnored private var working = false
@@ -24,7 +25,7 @@ import SwiftUI
 
     func open(_ book: Item) {
         guard bookID != book.id else { return }
-        bookID = book.id; status = nil; failures = 0
+        bookID = book.id; status = nil; failures = 0; fromDownload = nil
         let saved = (try? Data(contentsOf: file(book.id))).flatMap { try? JSONDecoder().decode(Saved.self, from: $0) }
         words = saved?.words ?? []; covered = saved?.covered ?? []
         rebuild()
@@ -36,6 +37,17 @@ import SwiftUI
     }
     static func hasSaved(_ id: String) -> Bool { FileManager.default.fileExists(atPath: shared.file(id).path) }
     var hasText: Bool { !sentences.isEmpty }
+
+    // Books being read with live text, so "Read along" goes straight back to it.
+    static func setPreferred(_ on: Bool, _ id: String) {
+        var all = Set(Prefs.d.stringArray(forKey: Scope.key("liveRead")) ?? [])
+        if on { all.insert(id) } else { all.remove(id) }
+        Prefs.d.set(Array(all), forKey: Scope.key("liveRead"))
+    }
+    static func preferred(_ id: String) -> Bool {
+        if (Prefs.d.stringArray(forKey: Scope.key("liveRead")) ?? []).contains(id) { return true }
+        return !EbookLibrary.shared.has(id) && hasSaved(id)   // used before this was remembered
+    }
 
     private func rebuild() {
         sentences = Transcription.sentences(words)
@@ -62,14 +74,18 @@ import SwiftUI
     }
 
     // The sentence being said at this point of the book, if it's been written out.
-    func sentence(at seconds: Double) -> Int? {
+    // `lead` moves the mark on slightly early, which reads as on time.
+    func sentence(at seconds: Double, lead: Double = 0) -> Int? {
         guard !sentences.isEmpty else { return nil }
         var low = 0, high = sentences.count - 1, best = -1
         while low <= high {
             let mid = (low + high) / 2
-            if sentences[mid].start <= seconds { best = mid; low = mid + 1 } else { high = mid - 1 }
+            if sentences[mid].start <= seconds + lead { best = mid; low = mid + 1 } else { high = mid - 1 }
         }
-        return best >= 0 && seconds <= sentences[best].end + 3 ? best : nil
+        guard best >= 0, seconds <= sentences[best].end + 3 else { return nil }
+        // Once the last word is said, go to the next sentence without waiting for its first word.
+        if best + 1 < sentences.count, seconds + lead >= sentences[best].end, sentences[best + 1].start - seconds < 1.5 { return best + 1 }
+        return best
     }
     func paragraph(containing sentence: Int) -> Int? {
         paragraphs.last { $0.range.lowerBound <= sentence }?.id
@@ -89,6 +105,7 @@ import SwiftUI
         guard let spot = player.trackTime(atBookSeconds: t), let source = player.clipSource(spot.index) else { status = "Can’t reach the audio for this part."; return }
         // The audio is fetched a second time for this, so not over mobile data.
         if !source.isFileURL && (Net.shared.expensive || Mode.lowData) { status = "Paused on mobile data. It carries on over Wi-Fi."; return }
+        fromDownload = source.isFileURL
         if modern == nil { modern = await ModernSpeech.available(for: locale) }
         if modern == false, !(await Hearing.authorized()) { status = "Allow Speech Recognition for Shelf in iOS Settings to use this."; return }
 
@@ -131,8 +148,10 @@ struct LiveTextView: View {
     @State private var following = true
     @State private var current: Int?
     @State private var confirmClear = false
+    @AppStorage("liveLead") private var lead = 0.35
     private let live = LiveText.shared
-    private let tick = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
+    private let tick = Timer.publish(every: 0.1, on: .main, in: .common).autoconnect()
+    private let fetchTick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
     private var look: ReaderLook { ReaderLook(size: size, theme: theme, font: font, dark: scheme == .dark) }
     private var listening: Bool { player.book?.id == book.id }
     private var design: Font.Design { font == "sans" ? .default : .serif }
@@ -174,16 +193,22 @@ struct LiveTextView: View {
                         Picker("Theme", selection: $theme) {
                             Text("Match system").tag("system"); Text("Light").tag("light"); Text("Sepia").tag("sepia"); Text("Dark").tag("dark")
                         }
+                        Picker("Highlight moves", selection: $lead) {
+                            Text("Later").tag(0.0); Text("Normal").tag(0.35); Text("Earlier").tag(0.8)
+                        }.pickerStyle(.menu)
                         Button("Clear the text", systemImage: "trash", role: .destructive) { confirmClear = true }
                     } label: { Image(systemName: "ellipsis.circle") }
                 }
             }
             .safeAreaInset(edge: .bottom) { bar }
         }
-        .task { live.open(book) }
+        .task { live.open(book); LiveText.setPreferred(true, book.id) }
         .onReceive(tick) { _ in
             guard listening else { return }
-            current = player.bookSeconds.flatMap { live.sentence(at: $0) }
+            current = player.liveBookSeconds.flatMap { live.sentence(at: $0, lead: lead) }
+        }
+        .onReceive(fetchTick) { _ in
+            guard listening else { return }
             Task { await live.keepAhead(book: book, player: player, locale: locale) }
         }
         .confirmationDialog("Clear the text", isPresented: $confirmClear, titleVisibility: .visible) {
@@ -208,7 +233,7 @@ struct LiveTextView: View {
     private var bar: some View {
         VStack(spacing: 4) {
             if let status = live.status { Text(status).font(.caption).foregroundStyle(.secondary) }
-            else if listening, live.ahead >= 5 { Text("Text ready for the next \(aheadText)").font(.caption).foregroundStyle(.secondary) }
+            else if listening, live.ahead >= 5 { Text("Text ready for the next \(aheadText)" + (live.fromDownload.map { $0 ? " · from the download" : " · from the stream" } ?? "")).font(.caption).foregroundStyle(.secondary) }
             HStack(spacing: 12) {
                 if listening {
                     Button { player.toggle() } label: { Image(systemName: player.playing ? "pause.fill" : "play.fill").font(.title3).frame(width: 36, height: 36) }

@@ -53,6 +53,8 @@ phone and your server.
 - A reading list: add books from any menu, see it on Home and as a Library filter, and manage it in Settings. Kept on the server as a playlist, on both Audiobookshelf and Plex
 - Storyteller as a library: listen to its audiobooks (streamed or downloaded), with series, collections and chapters, and keep your place in step with Storyteller. Editing and the reading list stay on the phone or in Storyteller
 - Read along: open an ebook linked to a book and follow the narration with the current sentence highlighted. Reads EPUB, PDF, Word (.docx), FB2, RTF, HTML and text. Ebooks come from Audiobookshelf, from Storyteller, or OPDS servers such as Kavita, Calibre-Web and Komga (found by title, optionally linked automatically), or from a file you choose
+- If the audiobook opens with an introduction, set where the text starts (by ear, or by having Shelf listen for it) in the reader’s text settings
+- Collections: books in a series are in series order, and can be dragged into your own order
 - Read-along sync by listening: Shelf transcribes short clips of the audiobook on the phone and finds those words in the text, to correct the estimate. Runs on request, automatically every couple of minutes, or across a whole downloaded book
 - Narrated EPUBs (Storyteller and others with EPUB 3 Media Overlays): the sentence timings in the book are used to follow the narration exactly, and the book's own audio is left out when it's added
 - No ebook? Shelf can write out a downloaded audiobook as text on the phone with Apple's speech recognition (long audio on iOS 26, short clips before that), with each sentence timed so the text follows the narration exactly

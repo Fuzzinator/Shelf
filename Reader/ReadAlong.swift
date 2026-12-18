@@ -50,14 +50,29 @@ struct ReadAlongSource {
     private var overlayPoints: [OverlayPoint] = []
     private var timeline: [(t: Double, page: Int, fragment: String)] = []
     private var user: [Anchor]
+    private(set) var lead = 0.0              // seconds of introduction before the audio gets to the text
 
     init(source: ReadAlongSource, bookID: String) {
         self.source = source; self.bookID = bookID
         let saved = Prefs.d.data(forKey: Scope.key("readAlongAnchors")).flatMap { try? JSONDecoder().decode([String: [Anchor]].self, from: $0) } ?? [:]
         user = saved[bookID] ?? []
+        lead = (Prefs.d.dictionary(forKey: Scope.key("readAlongLead")) as? [String: Double])?[bookID] ?? 0
     }
     var isReady: Bool { !docWords.isEmpty }
     var hasMarks: Bool { !user.isEmpty }
+
+    // Spots marked or heard before were placed against the old start, so they're dropped.
+    func setLead(_ seconds: Double) {
+        lead = abs(seconds) < 0.5 ? 0 : seconds
+        var all = Prefs.d.dictionary(forKey: Scope.key("readAlongLead")) as? [String: Double] ?? [:]
+        all[bookID] = lead == 0 ? nil : lead
+        Prefs.d.set(all, forKey: Scope.key("readAlongLead"))
+        resetMarks()
+    }
+    // The first word of the story, past the cover and other front matter.
+    var storyStart: Double {
+        source.points.indices.first { !Self.isMatter(source.points[$0].title) && tocWords.indices.contains($0) }.map { tocWords[$0] } ?? 0
+    }
 
     // Counts the words in every page, in the background.
     func prepare() async {
@@ -105,6 +120,12 @@ struct ReadAlongSource {
             return
         }
         self.exact = false
+        // Files or chapters that are all introduction have no text to match.
+        var audio = audio
+        if lead > 1 {
+            audio = audio.filter { $0.start >= lead - 1 }
+            if audio.first.map({ $0.start > lead + 1 }) ?? true { audio.insert(("", lead), at: 0) }
+        }
         var found: [Anchor] = []
         var lastEntry = -1, lastWord = -1.0
         for chapter in audio {
@@ -120,7 +141,7 @@ struct ReadAlongSource {
         if found.count < 3 { found = byCount(audio) ?? byEnds() }
         // Before the first match and after the last, carry on at the book's average pace.
         let pace = total / self.duration
-        if let first = found.first, first.t > 1 { found.insert(Anchor(t: 0, w: max(0, first.w - first.t * pace)), at: 0) }
+        if lead <= 1, let first = found.first, first.t > 1 { found.insert(Anchor(t: 0, w: max(0, first.w - first.t * pace)), at: 0) }
         if let last = found.last, last.t < self.duration - 1 { found.append(Anchor(t: self.duration, w: min(total, last.w + (self.duration - last.t) * pace))) }
         merge(found)
     }
@@ -136,15 +157,26 @@ struct ReadAlongSource {
         }
         var start: [String: Double] = [:]
         var scale = 1.0
-        if order == ["#book"] {   // already in seconds into the book
-            start["#book"] = 0
-        } else if order.count == tracks.count, zip(order, tracks).allSatisfy({ (longest[$0] ?? 0) <= $1.length + 2 && (longest[$0] ?? 0) >= $1.length * 0.8 }) {
-            for (file, track) in zip(order, tracks) { start[file] = track.start }
+        // The files the text could be read from: all of them, less any introduction.
+        var story = lead > 1 ? tracks.filter { $0.start >= lead - 1 } : tracks
+        // One file more than the book expects is nearly always an introduction at the front.
+        if lead == 0, tracks.count == order.count + 1, (tracks.first?.length ?? .infinity) < 600 { story = Array(tracks.dropFirst()) }
+        let oneForOne = order.count == story.count
+            && zip(order, story).allSatisfy({ (longest[$0] ?? 0) <= $1.length + 2 && (longest[$0] ?? 0) >= $1.length * 0.8 })
+            && (lead <= 1 || abs((story.first?.start ?? 0) - lead) < 2)
+        if order == ["#book"] {   // made from this audio, so already in seconds into the book
+            start["#book"] = lead
+        } else if oneForOne {
+            for (file, track) in zip(order, story) { start[file] = track.start + (lead <= 1 ? lead : 0) }
         } else {
             var run = 0.0
             for file in order { start[file] = run; run += longest[file] ?? 0 }
-            scale = run > 0 ? duration / run : 1
-            guard abs(scale - 1) < 0.05 else { return nil }
+            if lead != 0 {   // you've said where it starts, so take that rather than stretching it to fit
+                for file in order { start[file, default: 0] += lead }
+            } else {
+                scale = run > 0 ? duration / run : 1
+                guard abs(scale - 1) < 0.05 else { return nil }
+            }
         }
         var found: [Anchor] = []
         var line: [(t: Double, page: Int, fragment: String)] = []
@@ -182,7 +214,7 @@ struct ReadAlongSource {
     private func byEnds() -> [Anchor] {
         let start = source.points.indices.first { !Self.isMatter(source.points[$0].title) }.map { tocWords[$0] } ?? 0
         let back = source.points.indices.first { tocWords[$0] > total * 0.6 && Self.isBack(source.points[$0].title) }.map { tocWords[$0] } ?? total
-        return [Anchor(t: 0, w: start), Anchor(t: duration, w: max(back, start + 1))]
+        return [Anchor(t: max(lead, 0), w: start), Anchor(t: duration, w: max(back, start + 1))]
     }
 
     // Your marks win. Estimated anchors that would put the text out of order around them are dropped.
@@ -214,6 +246,7 @@ struct ReadAlongSource {
     // MARK: Converting
 
     func word(at seconds: Double) -> Double {
+        let seconds = max(seconds, lead)   // during the introduction, stay at the start
         guard anchors.count >= 2 else { return total * min(max(seconds / duration, 0), 1) }
         let i = segment { $0.t <= seconds }
         let a = anchors[i], b = anchors[i + 1]

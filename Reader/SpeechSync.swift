@@ -23,7 +23,8 @@ enum Hearing {
     }
     // A short stretch of the audio, as a file of its own.
     static func clip(_ source: URL, from start: Double, length: Double) async -> URL? {
-        let asset = AVURLAsset(url: source)
+        // Exact timing matters here: without it, a variable-bitrate MP3 can be cut seconds away from where asked.
+        let asset = AVURLAsset(url: source, options: source.isFileURL ? [AVURLAssetPreferPreciseDurationAndTimingKey: true] : nil)
         guard let export = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else { return nil }
         let out = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".m4a")
         export.outputURL = out
@@ -130,6 +131,52 @@ enum Hearing {
         say(message(await listen(book: book, player: player, along: along, locale: locale, start: max(now - 22, 0), window: 6000)))
     }
 
+    // Listens near the start of the first few files and chapters for the opening words of the text,
+    // and works out how much introduction comes before them.
+    func findStart(book: Item, player: Player, along: ReadAlong, locale: Locale) async {
+        guard !busy else { return }
+        guard player.book?.id == book.id else { say("Start the audiobook first."); return }
+        guard await Hearing.authorized() else { say(message(.needsPermission)); return }
+        busy = true; defer { busy = false }
+        say("Listening for where the book starts…")
+        let early = ([0] + player.audioChapters().map(\.start)).filter { $0 < 1200 }
+        let starts = Array(Set(early)).sorted().prefix(6)
+        let story = along.storyStart
+        for start in starts {
+            guard let spot = player.trackTime(atBookSeconds: start + 0.1), let source = player.clipSource(spot.index) else { continue }
+            if !source.isFileURL && Net.shared.expensive { say("Download the book, or try again on Wi-Fi."); return }
+            let length = min(45, Double(player.tracks[spot.index].duration ?? 0) / 1000 - spot.time)
+            guard length > 8, let file = await Hearing.clip(source, from: spot.time, length: length) else { continue }
+            let heard = await Hearing.transcribe(file, locale: locale)
+            try? FileManager.default.removeItem(at: file)
+            guard let heard else { say(message(.unavailable)); return }
+            let text = await along.textWords(from: story - 300, to: story + 3000)
+            guard let first = ReadAlong.align(heard: heard.map(\.word), text: text.tokens)?.first else { continue }
+            let at = start + heard[first.h].time, word = text.start + Double(first.t)
+
+            along.setLead(0)
+            along.rebuild(audio: player.audioChapters(), duration: player.bookDuration, tracks: player.trackSpans())
+            var lead: Double
+            if along.exact { lead = at - along.seconds(atWord: word) }
+            else {
+                // Back from what was heard to the first word, at the book's average pace.
+                lead = at - max(word - story, 0) * player.bookDuration / max(along.total, 1)
+                if let near = starts.first(where: { abs($0 - lead) < 30 }) { lead = near }
+                lead = max(lead, 0)
+            }
+            along.setLead(abs(lead) < 1.5 ? 0 : lead)
+            along.rebuild(audio: player.audioChapters(), duration: player.bookDuration, tracks: player.trackSpans())
+            if !along.exact { along.addHeard([(t: at, w: word)]) }
+            say(along.lead == 0 ? "The text starts with the audio." : "Found it: the text starts \(Self.clock(along.lead)) in.")
+            return
+        }
+        say("Couldn’t find the opening words. Play to where the book begins and use “The book starts here”.")
+    }
+    static func clock(_ seconds: Double) -> String {
+        let s = Int(abs(seconds).rounded())
+        return (seconds < 0 ? "-" : "") + String(format: "%d:%02d", s / 60, s % 60)
+    }
+
     // Every couple of minutes while reading along, once Speech Recognition has been allowed.
     func auto(book: Item, player: Player, along: ReadAlong, locale: Locale) async {
         guard Prefs.d.object(forKey: "readAlongAuto") as? Bool ?? true, player.playing, !busy,
@@ -182,8 +229,25 @@ struct SyncSection: View {
     @Environment(Player.self) private var player
     @AppStorage("readAlongAuto") private var auto = true
     private var listening: Bool { player.book?.id == book.id }
+    @State private var changed = 0   // ReadAlong isn't observed, so this redraws the start time
 
     var body: some View {
+        if let along {
+            Section {
+                let _ = changed
+                LabeledContent("Text starts at", value: SpeechSync.clock(along.lead))
+                Button("Find where the book starts", systemImage: "ear") {
+                    Task { await sync.findStart(book: book, player: player, along: along, locale: locale); changed += 1 }
+                }.disabled(sync.busy || !listening)
+                Button("The book starts here", systemImage: "flag") {
+                    along.setLead(max((player.liveBookSeconds ?? 0) - 1, 0)); changed += 1
+                }.disabled(sync.busy || !listening)
+                Stepper("Nudge by 2 seconds") { along.setLead(along.lead + 2); changed += 1 } onDecrement: { along.setLead(along.lead - 2); changed += 1 }
+                if along.lead != 0 { Button("Reset", role: .destructive) { along.setLead(0); changed += 1 } }
+            } header: { Text("Introduction in the audio") } footer: {
+                Text("If the audiobook opens with an introduction, set where the book itself begins: let Shelf listen for it, or play to the first words and tap “The book starts here”. A higher time makes the highlight come later. Changing this forgets spots you marked.")
+            }
+        }
         Section {
             Toggle("Keep in sync automatically", isOn: $auto)
             if let along {
