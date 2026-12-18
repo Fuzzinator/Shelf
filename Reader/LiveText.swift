@@ -178,9 +178,12 @@ struct LiveTextView: View {
                     .padding(.horizontal, 22).padding(.vertical, 24)
                 }
                 .simultaneousGesture(DragGesture(minimumDistance: 10).onChanged { _ in following = false })
-                .onChange(of: current) {
-                    if following, let c = current, let p = live.paragraph(containing: c) { withAnimation { proxy.scrollTo(p, anchor: .center) } }
-                }
+                .onChange(of: current) { scrollToCurrent(proxy, animated: true) }
+                // The button and a tap set following without the sentence changing, so scroll then too.
+                .onChange(of: following) { if following { scrollToCurrent(proxy, animated: true) } }
+                // The first scroll, once the text has been written out and laid out.
+                .onChange(of: live.paragraphs.isEmpty) { scrollToCurrent(proxy, animated: false, after: 0.1) }
+                .onAppear { scrollToCurrent(proxy, animated: false, after: 0.1) }
             }
             .background(look.background.ignoresSafeArea())
             .navigationTitle(book.title).navigationBarTitleDisplayMode(.inline)
@@ -214,6 +217,16 @@ struct LiveTextView: View {
         .confirmationDialog("Clear the text", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("Clear the text", role: .destructive) { live.clear(book) }
         } message: { Text("It will be written out again as you listen.") }
+    }
+
+    // Brings the sentence being said to the middle of the screen, when following.
+    private func scrollToCurrent(_ proxy: ScrollViewProxy, animated: Bool, after delay: Double = 0) {
+        func go() {
+            guard following, let c = current ?? player.liveBookSeconds.flatMap({ live.sentence(at: $0, lead: lead) }),
+                  let p = live.paragraph(containing: c) else { return }
+            if animated { withAnimation { proxy.scrollTo(p, anchor: .center) } } else { proxy.scrollTo(p, anchor: .center) }
+        }
+        if delay > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + delay) { go() } } else { go() }
     }
 
     // The sentence being said is marked within its paragraph.

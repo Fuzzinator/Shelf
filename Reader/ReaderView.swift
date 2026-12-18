@@ -17,6 +17,7 @@ struct TextReaderView: View {
     @AppStorage("readerSize") private var size = 20.0
     @AppStorage("readerTheme") private var theme = "system"
     @AppStorage("readerFont") private var font = "publisher"
+    @AppStorage("readAlongDelay") private var delay = 0.5   // seconds the highlight waits before moving on
     @State private var model: ReaderModel?
     @State private var along: ReadAlong?
     @State private var failed = false
@@ -110,7 +111,7 @@ struct TextReaderView: View {
         }
         guard model.following, !model.loading else { return }
         // A narrated book names the sentence outright.
-        if along.exact, let sentence = along.sentence(at: seconds + 0.3) {
+        if along.exact, let sentence = along.sentence(at: seconds - delay) {
             if sentence.page != model.spine { model.open(sentence.page, fragment: sentence.fragment); shown = ""; return }
             let key = "\(sentence.page)#\(sentence.fragment)"
             guard key != shown else { return }
@@ -118,7 +119,7 @@ struct TextReaderView: View {
             model.highlightSentence(sentence.fragment, scroll: true)
             return
         }
-        let target = along.page(forWord: along.word(at: seconds))
+        let target = along.page(forWord: along.word(at: seconds - delay))
         if target.index != model.spine { model.open(target.index, fraction: target.fraction); shown = ""; return }
         let key = "\(target.index)-\(Int(target.fraction * 4000))"
         guard key != shown else { return }
@@ -218,6 +219,14 @@ private struct ContentsList: View {
     }
 }
 
+// How long the highlight waits before moving on, shared by both readers.
+struct HighlightDelayRow: View {
+    @AppStorage("readAlongDelay") private var delay = 0.5
+    var body: some View {
+        Stepper(value: $delay, in: -0.5...2, step: 0.1) { Text("Highlight delay: \(delay, specifier: "%.1f") s") }
+    }
+}
+
 private struct ReaderLookSheet: View {
     @Binding var size: Double
     @Binding var theme: String
@@ -243,11 +252,11 @@ private struct ReaderLookSheet: View {
                         Text("Book’s own").tag("publisher"); Text("Serif").tag("serif"); Text("Sans-serif").tag("sans")
                     }
                 }
+                Section { HighlightDelayRow() } footer: { Text("How long the highlight waits before moving to the next sentence.") }
                 if exact {
                     Section { Label("This ebook carries its own timing, so the text follows the narration exactly.", systemImage: "checkmark.seal") }
-                } else {
-                    SyncSection(book: book, along: along, locale: locale, sync: sync)
                 }
+                SyncSection(book: book, along: along, locale: locale, sync: sync, exact: exact)
                 if let along, along.hasMarks {
                     Section {
                         Button("Forget the spots I marked", role: .destructive) { confirm = true }

@@ -50,7 +50,10 @@ struct ReadAlongSource {
     private var overlayPoints: [OverlayPoint] = []
     private var timeline: [(t: Double, page: Int, fragment: String)] = []
     private var user: [Anchor]
-    private(set) var lead = 0.0              // seconds of introduction before the audio gets to the text
+    private(set) var lead = 0.0              // seconds of introduction before the audio gets to the text, as set by you
+    private(set) var autoLead = 0.0          // the same, when Shelf worked it out itself
+    // Where the book's own text begins in the audio: what you set, or else what was worked out.
+    var introEnd: Double { lead != 0 ? lead : autoLead }
 
     init(source: ReadAlongSource, bookID: String) {
         self.source = source; self.bookID = bookID
@@ -115,11 +118,14 @@ struct ReadAlongSource {
         self.duration = max(duration, 1)
         // A narrated book says exactly when each sentence is spoken, so nothing needs estimating.
         if let exact = fromOverlay(tracks: tracks) {
-            self.exact = true; matched = exact.count
+            self.exact = true; matched = exact.count; autoLead = 0
             merge(exact)
             return
         }
         self.exact = false
+        // Without a start you've set, look for an introduction file at the front.
+        autoLead = self.lead == 0 ? introFile(audio: audio, tracks: tracks) : 0
+        let lead = introEnd
         // Files or chapters that are all introduction have no text to match.
         var audio = audio
         if lead > 1 {
@@ -144,6 +150,15 @@ struct ReadAlongSource {
         if lead <= 1, let first = found.first, first.t > 1 { found.insert(Anchor(t: 0, w: max(0, first.w - first.t * pace)), at: 0) }
         if let last = found.last, last.t < self.duration - 1 { found.append(Anchor(t: self.duration, w: min(total, last.w + (self.duration - last.t) * pace))) }
         merge(found)
+    }
+    // A short file at the front ("Publisher Presents...") when there's one more file than the book has chapters.
+    // Left in, it would be matched to chapter 1, and every chapter after it would be one out.
+    private func introFile(audio: [(title: String, start: Double)], tracks: [(start: Double, length: Double)]) -> Double {
+        guard tracks.count >= 3, let first = tracks.first, first.length > 0, first.length < 600 else { return 0 }
+        let chapters = source.points.indices.filter { !Self.isMatter(source.points[$0].title) }.count
+        let presents = audio.first.map { Self.norm($0.title).contains("present") } ?? false
+        guard presents || chapters == tracks.count - 1 else { return 0 }
+        return tracks[1].start
     }
     // The book's own timings, laid against this recording. Its audio is the same recording if its files match
     // the recording's one for one, or if the whole of it is about as long.
@@ -214,7 +229,7 @@ struct ReadAlongSource {
     private func byEnds() -> [Anchor] {
         let start = source.points.indices.first { !Self.isMatter(source.points[$0].title) }.map { tocWords[$0] } ?? 0
         let back = source.points.indices.first { tocWords[$0] > total * 0.6 && Self.isBack(source.points[$0].title) }.map { tocWords[$0] } ?? total
-        return [Anchor(t: max(lead, 0), w: start), Anchor(t: duration, w: max(back, start + 1))]
+        return [Anchor(t: max(introEnd, 0), w: start), Anchor(t: duration, w: max(back, start + 1))]
     }
 
     // Your marks win. Estimated anchors that would put the text out of order around them are dropped.
@@ -246,7 +261,7 @@ struct ReadAlongSource {
     // MARK: Converting
 
     func word(at seconds: Double) -> Double {
-        let seconds = max(seconds, lead)   // during the introduction, stay at the start
+        let seconds = max(seconds, introEnd)   // during the introduction, stay at the start
         guard anchors.count >= 2 else { return total * min(max(seconds / duration, 0), 1) }
         let i = segment { $0.t <= seconds }
         let a = anchors[i], b = anchors[i + 1]

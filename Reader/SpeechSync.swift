@@ -226,6 +226,7 @@ struct SyncSection: View {
     let along: ReadAlong?
     let locale: Locale
     let sync: SpeechSync
+    var exact = false   // a narrated book already follows the audio exactly, so only the introduction applies
     @Environment(Player.self) private var player
     @AppStorage("readAlongAuto") private var auto = true
     private var listening: Bool { player.book?.id == book.id }
@@ -235,7 +236,16 @@ struct SyncSection: View {
         if let along {
             Section {
                 let _ = changed
-                LabeledContent("Text starts at", value: SpeechSync.clock(along.lead))
+                LabeledContent("Text starts at", value: SpeechSync.clock(along.introEnd) + (along.lead == 0 && along.autoLead > 0 ? " (automatic)" : ""))
+                Menu {
+                    let spans = player.trackSpans()
+                    ForEach(Array(player.tracks.enumerated()), id: \.offset) { i, track in
+                        Button("File \(i + 1): \(player.book?.folder == nil ? track.label(i + 1) : track.title)") {
+                            along.setLead(spans[i].start); changed += 1
+                        }
+                    }
+                } label: { Label("Book starts at the beginning of a file…", systemImage: "list.number") }
+                    .disabled(!listening || player.tracks.count < 2)
                 Button("Find where the book starts", systemImage: "ear") {
                     Task { await sync.findStart(book: book, player: player, along: along, locale: locale); changed += 1 }
                 }.disabled(sync.busy || !listening)
@@ -245,9 +255,10 @@ struct SyncSection: View {
                 Stepper("Nudge by 2 seconds") { along.setLead(along.lead + 2); changed += 1 } onDecrement: { along.setLead(along.lead - 2); changed += 1 }
                 if along.lead != 0 { Button("Reset", role: .destructive) { along.setLead(0); changed += 1 } }
             } header: { Text("Introduction in the audio") } footer: {
-                Text("If the audiobook opens with an introduction, set where the book itself begins: let Shelf listen for it, or play to the first words and tap “The book starts here”. A higher time makes the highlight come later. Changing this forgets spots you marked.")
+                Text("If the audiobook opens with an introduction, set where the book itself begins: let Shelf listen for it, or play to the first words and tap “The book starts here”. Or pick the file where the book begins. Shelf also tries to spot an introduction file by itself. Changing this forgets spots you marked.")
             }
         }
+        if !exact {
         Section {
             Toggle("Keep in sync automatically", isOn: $auto)
             if let along {
@@ -266,6 +277,7 @@ struct SyncSection: View {
             if let status = sync.status { Text(status).font(.footnote).foregroundStyle(.secondary) }
         } header: { Text("Listening to the narration") } footer: {
             Text("Shelf listens to a few seconds of the audiobook, on this iPhone, and finds those words in the text. Automatic sync does it every couple of minutes. “Prepare the whole book” does it all the way through a downloaded book, which takes a while, so keep Shelf open.")
+        }
         }
     }
 }
