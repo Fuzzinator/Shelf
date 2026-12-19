@@ -171,11 +171,43 @@ struct BookList: View {
     let books: [Item]
     var collection: String? = nil
     var jump: String? = nil
+    var browse: Binding<String>? = nil   // the Books | Authors control, pinned at the top of the list
+    private var rows: some View { ForEach(books) { BookRow(book: $0, collection: collection, cover: size * 0.4) } }
     var body: some View {
         ScrollViewReader { proxy in
-            List(books) { BookRow(book: $0, collection: collection, cover: size * 0.4) }
+            List {
+                if let browse { Section { rows } header: { BrowseHeader(mode: browse) } } else { rows }
+            }
                 .listStyle(.plain)
                 .onChange(of: jump) { if let jump { proxy.scrollTo(jump, anchor: .top) } }
+        }
+    }
+}
+
+// Books | Authors. It is a section header, so it starts under the search field and stays at the top when you scroll.
+struct BrowseHeader: View {
+    @Binding var mode: String
+    var body: some View {
+        Picker("Browse by", selection: $mode) { Text("Books").tag("books"); Text("Authors").tag("authors") }
+            .pickerStyle(.segmented).padding(.vertical, 6).textCase(nil)
+    }
+}
+
+// A scrolling page with the Books | Authors control pinned above its content.
+struct PinnedScroll<Content: View>: View {
+    var browse: Binding<String>?
+    @ViewBuilder let content: Content
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
+                Section {
+                    content
+                } header: {
+                    if let browse {
+                        BrowseHeader(mode: browse).padding(.leading).padding(.trailing, 30).background(.bar)
+                    }
+                }
+            }
         }
     }
 }
@@ -370,6 +402,8 @@ struct LibraryTab: View {
     }
     // The Authors side of the Books | Authors control shows the authors themselves, each leading to their books.
     private var byAuthor: Bool { !simple && mode == "authors" }
+    // Books | Authors, pinned under the search field while the list scrolls. Simple view has none.
+    private var browse: Binding<String>? { simple ? nil : $mode }
     // Passed in explicitly so `init` stays usable from other files.
     init(reload: @escaping () async -> Void) { self.reload = reload }
 
@@ -379,11 +413,11 @@ struct LibraryTab: View {
             let authors = byAuthor ? Author.group(list) : []
             Group {
                 if byAuthor {
-                    AuthorList(authors: authors, grid: layout != "list", jump: jump)
+                    AuthorList(authors: authors, grid: layout != "list", jump: jump, browse: browse)
                 } else if layout == "list" {
-                    BookList(books: list, jump: jump).contentMargins(.trailing, 22, for: .scrollContent)
+                    BookList(books: list, jump: jump, browse: browse).contentMargins(.trailing, 22, for: .scrollContent)
                 } else {
-                    ScrollView { BookGrid(books: list, jump: jump).padding().padding(.trailing, 14) }
+                    PinnedScroll(browse: browse) { BookGrid(books: list, jump: jump).padding().padding(.trailing, 14) }
                 }
             }
             .overlay {
@@ -405,15 +439,7 @@ struct LibraryTab: View {
                 // Authors used to be a way of sorting; it is now its own side of the control at the top.
                 if savedSort == "Author" { savedSort = "Title"; mode = "authors" }
             }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                VStack(spacing: 0) {
-                    OfflineBanner()
-                    if !simple {
-                        Picker("Browse by", selection: $mode) { Text("Books").tag("books"); Text("Authors").tag("authors") }
-                            .pickerStyle(.segmented).padding(.horizontal).padding(.vertical, 6)
-                    }
-                }
-            }
+            .safeAreaInset(edge: .top, spacing: 0) { OfflineBanner() }
             .navigationTitle(store.sources.count > 1 ? store.current?.libraryTitle ?? "Library" : "Library")
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: byAuthor ? "Search authors and books" : "Search books")
             .navigationDestination(for: Item.self) { BookView(book: $0) }

@@ -92,10 +92,26 @@ struct AuthorList: View {
     let authors: [Author]
     let grid: Bool
     var jump: String? = nil
+    var browse: Binding<String>? = nil   // the Books | Authors control, pinned at the top
+
+    private var rows: some View {
+        ForEach(authors) { author in
+            NavigationLink(value: AuthorRoute(name: author.name)) {
+                HStack(spacing: 12) {
+                    if let first = author.books.first { Cover(book: first).frame(width: size * 0.4) }
+                    VStack(alignment: .leading) {
+                        Text(author.name).font(.system(.body, design: .serif, weight: .semibold))
+                        Text(author.count).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .contextMenu { menu(author) }
+        }
+    }
 
     var body: some View {
         if grid {
-            ScrollView {
+            PinnedScroll(browse: browse) {
                 TileGrid(items: authors, jump: jump) { author in
                     NavigationLink(value: AuthorRoute(name: author.name)) {
                         VStack(alignment: .leading, spacing: 6) {
@@ -110,17 +126,8 @@ struct AuthorList: View {
             }
         } else {
             ScrollViewReader { proxy in
-                List(authors) { author in
-                    NavigationLink(value: AuthorRoute(name: author.name)) {
-                        HStack(spacing: 12) {
-                            if let first = author.books.first { Cover(book: first).frame(width: size * 0.4) }
-                            VStack(alignment: .leading) {
-                                Text(author.name).font(.system(.body, design: .serif, weight: .semibold))
-                                Text(author.count).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    .contextMenu { menu(author) }
+                List {
+                    if let browse { Section { rows } header: { BrowseHeader(mode: browse) } } else { rows }
                 }
                 .listStyle(.plain)
                 .contentMargins(.trailing, 22, for: .scrollContent)
