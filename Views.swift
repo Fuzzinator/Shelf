@@ -666,6 +666,12 @@ struct NowPlayingView: View {
             Button { noting = player.addBookmark() } label: { Image(systemName: "bookmark").font(.title3).frame(width: 44, height: 44) }
                 .accessibilityLabel("Add bookmark")
             Spacer()
+            } else if let b = player.book, LiveText.preferred(b.id) || EbookLibrary.shared.has(b.id) {
+                // Simple view keeps Read along, but only for a book that already has its text set up.
+                Button { panel = LiveText.preferred(b.id) ? "live" : "reader" } label: {
+                    Label("Read along", systemImage: "book").font(.headline).padding(.horizontal, 6)
+                }.buttonStyle(.bordered).buttonBorderShape(.capsule)
+                Spacer()
             }
             AirPlayButton().frame(width: 44, height: 44)
         }.foregroundStyle(.primary)

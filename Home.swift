@@ -65,7 +65,7 @@ struct DownloadsView: View {
                     if !books.isEmpty {
                         Section("Downloaded") {
                             ForEach(books) { b in
-                                NavigationLink { BookView(book: b) } label: {
+                                NavigationLink(value: b) {
                                     HStack(spacing: 12) {
                                         Cover(book: b).frame(width: 56)
                                         VStack(alignment: .leading) { Text(b.title).font(.system(.body, design: .serif, weight: .semibold)); Text(b.author).font(.caption).foregroundStyle(.secondary) }
@@ -418,10 +418,12 @@ struct LibraryTab: View {
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: byAuthor ? "Search authors and books" : "Search books")
             .navigationDestination(for: Item.self) { BookView(book: $0) }
             .navigationDestination(for: AuthorRoute.self) { AuthorView(name: $0.name) }
+            // A value link like the book links, because mixing the two kinds in one stack makes a page open twice.
+            .navigationDestination(for: DownloadsRoute.self) { DownloadsView(list: false, onlyCollected: $0.onlyCollected) }
             .refreshable { await reload() }
             .toolbar {
                 if !simple {
-                NavigationLink { DownloadsView(list: false) } label: { DownloadBadge() }
+                NavigationLink(value: DownloadsRoute(onlyCollected: false)) { DownloadBadge() }.accessibilityLabel("Downloads")
                 Menu {
                     if store.sources.count > 1 { Menu("Switch library", systemImage: "books.vertical.circle") { SourceMenu() } }
                     LayoutPicker(layout: $savedLayout)
