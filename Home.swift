@@ -412,7 +412,7 @@ struct LibraryTab: View {
                         Picker("Browse by", selection: $mode) { Text("Books").tag("books"); Text("Authors").tag("authors") }
                             .pickerStyle(.segmented).padding(.horizontal).padding(.vertical, 6)
                     }
-                }.background(.bar)
+                }
             }
             .navigationTitle(store.sources.count > 1 ? store.current?.libraryTitle ?? "Library" : "Library")
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: byAuthor ? "Search authors and books" : "Search books")
