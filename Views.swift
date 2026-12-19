@@ -26,6 +26,7 @@ import SwiftUI
                 if store.server.isReady { LibraryView() } else { SetupView() }
             }
             .environment(store).environment(player).environment(downloads)
+            .modifier(AccessibilityStyle())
             .preferredColorScheme(theme == "light" ? .light : theme == "dark" ? .dark : nil)
             .tint(palette[accent])
             .onAppear { applyTint(); CriticalPrompt.showIfPending() }
@@ -116,6 +117,7 @@ struct LibraryView: View {
     @AppStorage("accent") private var accent = "Plum"
     @State private var resets = [0, 0, 0, 0]
     @State private var tab = 0   // explicit, so rebuilding a tab can't bounce you to Home. 4 is Stats, on iPad.
+    @AppStorage("simpleView") private var simple = false
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.scenePhase) private var phase
     @State private var sort = "Title"
@@ -156,6 +158,7 @@ struct LibraryView: View {
             .modifier(MiniPlayer())
             .tabItem { Label("Library", systemImage: "books.vertical") }
             .tag(1)
+        if !simple {
         NavigationStack {
             BrowseView(title: "Collections", path: store.server.collectionsPath, showDownloads: true)
                 .navigationDestination(for: Item.self) { BookView(book: $0) }
@@ -166,6 +169,7 @@ struct LibraryView: View {
             .modifier(MiniPlayer())
             .tabItem { Label("Collections", systemImage: "square.stack") }
             .tag(2)
+        }
         NavigationStack {
             SettingsView()
                 .navigationDestination(for: Item.self) { BookView(book: $0) }
@@ -184,10 +188,10 @@ struct LibraryView: View {
                 Section {
                     Label("Home", systemImage: "house").tag(0)
                     Label("Library", systemImage: "books.vertical").tag(1)
-                    Label("Collections", systemImage: "square.stack").tag(2)
+                    if !simple { Label("Collections", systemImage: "square.stack").tag(2) }
                 }
                 Section {
-                    Label("Listening stats", systemImage: "chart.bar").tag(4)
+                    if !simple { Label("Listening stats", systemImage: "chart.bar").tag(4) }
                     Label("Settings", systemImage: "gearshape").tag(3)
                 }
             }
@@ -219,6 +223,8 @@ struct LibraryView: View {
     var body: some View {
         Group { if sizeClass == .regular { sidebar } else { tabs } }
         .id(store.sourceID)   // a different library starts every tab fresh
+        // Collections and Stats aren't in Simple view, so don't stay on a tab that just went away.
+        .onChange(of: simple) { if simple && (tab == 2 || tab == 4) { tab = 0 } }
         .onAppear { player.refresh() }
         .alert(player.notice ?? "", isPresented: Binding(get: { player.notice != nil }, set: { if !$0 { player.notice = nil } })) {}
         .task(id: store.sourceID) { ReadingList.shared.reload(); EbookLibrary.shared.reload(); books = []; series = []; loading = true; await load() }
@@ -396,8 +402,11 @@ struct BookView: View {
     @State private var error: String?
 
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @AppStorage("simpleView") private var simple = false
     private var current: Item { store.known[book.id] ?? book }
     @State private var sheet: String?
+    // This book is the one playing right now, so the button pauses it rather than starting it.
+    private var playingThis: Bool { player.book?.id == book.id && player.playing }
 
     private var header: some View {
         VStack(spacing: 10) {
@@ -410,13 +419,16 @@ struct BookView: View {
                     if !info.narrators.isEmpty { Text("Narrated by \(info.narrators)").font(.subheadline) }
                     Text([info.year.map(String.init), info.studio].compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
                 }
-                Button { player.play(current, tracks: tracks, store: store) } label: {
+                Button {
+                    if playingThis { player.toggle() } else { player.play(current, tracks: tracks, store: store) }
+                } label: {
                     // A Label inside a List lines up its icon in a column, which pushes the text off center.
                     HStack(spacing: 6) {
-                        Image(systemName: "play.fill")
-                        Text(player.marks[book.id] == nil ? "Play" : "Resume")
-                    }.frame(maxWidth: .infinity)
-                }.buttonStyle(.borderedProminent).controlSize(.large).disabled(tracks.isEmpty)
+                        Image(systemName: playingThis ? "pause.fill" : "play.fill")
+                        Text(playingThis ? "Pause" : player.marks[book.id] == nil ? "Play" : "Resume")
+                    }.font(simple ? Font.title2.weight(.semibold) : Font.body).frame(maxWidth: .infinity)
+                }.buttonStyle(.borderedProminent).controlSize(simple ? .extraLarge : .large).disabled(tracks.isEmpty && !playingThis)
+                if !simple {
                 if let p = downloads.progress[book.id] {
                     ProgressView(value: p) { Text(p == 0 ? "Starting download…" : "Downloading \(Int(p * 100))%") }
                     Button("Cancel download") { downloads.remove(book.id) }.buttonStyle(.borderless)
@@ -435,6 +447,7 @@ struct BookView: View {
                 if let count = player.bookmarks[book.id]?.count {
                     Button("Bookmarks (\(count))", systemImage: "bookmark") { sheet = "bookmarks" }.buttonStyle(.borderless)
                 }
+                }   // end of !simple
                 if let s = info?.summary ?? current.summary, !s.isEmpty { Text(rich(s)).font(.system(.callout, design: .serif)).lineSpacing(3).multilineTextAlignment(.leading) }
                 if let error { Text(error).foregroundStyle(.red) }
             }
@@ -471,19 +484,21 @@ struct BookView: View {
                 HStack(alignment: .top, spacing: 0) {
                     ScrollView { header.padding() }.frame(width: 400)
                     Divider()
-                    List { trackRows }.listStyle(.plain)
+                    List { if !simple { trackRows } }.listStyle(.plain)
                 }
             } else {
                 List {
                     header
-                    trackRows
+                    if !simple { trackRows }
                 }.listStyle(.plain)
             }
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            Menu { BookMenu(book: current, sheet: $sheet) }
-            label: { Image(systemName: "ellipsis.circle") }.accessibilityLabel("More")
+            if !simple {
+                Menu { BookMenu(book: current, sheet: $sheet) }
+                label: { Image(systemName: "ellipsis.circle") }.accessibilityLabel("More")
+            }
         }
         .modifier(BookSheets(book: current, sheet: $sheet))
         .sheet(item: $inspecting) { InfoView(track: $0) }
@@ -513,6 +528,7 @@ struct NowPlayingView: View {
     @State private var panel: String?
     @State private var noting: PinnedSpot?
     @AppStorage("chapterTime") private var chapterTime = true   // redraws the bar when Use Chapter Time changes
+    @AppStorage("simpleView") private var simple = false
 
     var body: some View {
         if let book = player.book, player.tracks.indices.contains(player.index) {
@@ -565,6 +581,7 @@ struct NowPlayingView: View {
             Button { dismiss() } label: { Image(systemName: "chevron.down").font(.title3.weight(.semibold)).frame(width: 44, height: 44) }
                 .accessibilityLabel("Close")
             Spacer()
+            if !simple {
             Menu {
                 Button("Read along", systemImage: "book") { panel = LiveText.preferred(book.id) ? "live" : EbookLibrary.shared.has(book.id) ? "reader" : "ebook" }
                 Button("Chapters", systemImage: "list.bullet") { panel = "chapters" }
@@ -574,6 +591,7 @@ struct NowPlayingView: View {
                 Button("Car mode", systemImage: "car") { panel = "car" }
             } label: { Image(systemName: "ellipsis.circle").font(.title3).frame(width: 44, height: 44) }
                 .accessibilityLabel("Options")
+            }
         }.foregroundStyle(.primary)
     }
 
@@ -615,15 +633,16 @@ struct NowPlayingView: View {
 
     private var transport: some View {
         let back = player.skipBack, forward = player.skipForward
-        return HStack(spacing: 48) {
-            control("gobackward.\(back)", "Back \(back) seconds", size: 32) { player.skip(-Double(back)) }
-            control(player.playing ? "pause.circle.fill" : "play.circle.fill", "Play or pause", size: 76) { player.toggle() }
-            control("goforward.\(forward)", "Forward \(forward) seconds", size: 32) { player.skip(Double(forward)) }
+        return HStack(spacing: simple ? 36 : 48) {
+            control("gobackward.\(back)", "Back \(back) seconds", size: simple ? 44 : 32) { player.skip(-Double(back)) }
+            control(player.playing ? "pause.circle.fill" : "play.circle.fill", "Play or pause", size: simple ? 100 : 76) { player.toggle() }
+            control("goforward.\(forward)", "Forward \(forward) seconds", size: simple ? 44 : 32) { player.skip(Double(forward)) }
         }
     }
 
     private var extras: some View {
         HStack {
+            if !simple {
             Menu {
                 ForEach(speedChoices, id: \.self) { s in Button("\(s.formatted())×") { player.setSpeed(s) } }
             } label: {
@@ -631,6 +650,7 @@ struct NowPlayingView: View {
                     .frame(minWidth: 56, minHeight: 34).background(.quaternary, in: Capsule())
             }.accessibilityLabel("Speed")
             Spacer()
+            }
             Menu {
                 if player.sleepOn { Button(sleepSummary) {}.disabled(true) }
                 ForEach([15, 30, 45, 60], id: \.self) { m in Button("\(m) minutes") { player.sleep(minutes: m) } }
@@ -641,10 +661,12 @@ struct NowPlayingView: View {
                     .foregroundStyle(player.sleepOn ? Color(UIColor.tintColor) : Color.primary)
             }.accessibilityLabel("Sleep timer")
             Spacer()
+            if !simple {
             // Saves the spot the moment you tap, so typing the note doesn't move it.
             Button { noting = player.addBookmark() } label: { Image(systemName: "bookmark").font(.title3).frame(width: 44, height: 44) }
                 .accessibilityLabel("Add bookmark")
             Spacer()
+            }
             AirPlayButton().frame(width: 44, height: 44)
         }.foregroundStyle(.primary)
     }

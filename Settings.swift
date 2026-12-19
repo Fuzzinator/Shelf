@@ -71,10 +71,18 @@ struct SettingsView: View {
     @AppStorage("skipForward") private var forward = 30
     @AppStorage("cellStream") private var cellStream = true
     @AppStorage("theme") private var theme = "system"
+    @AppStorage("simpleView") private var simple = false
     @State private var signingOut = false
 
     var body: some View {
         Form {
+            Section {
+                Toggle(isOn: $simple) { SettingLabel("Simple view", symbol: "textformat.size", color: .green) }
+                NavigationLink { AccessibilitySettings() } label: { SettingLabel("Accessibility", symbol: "accessibility", color: .blue) }
+            } footer: {
+                Text("Simple view keeps only what you need to listen: your current book, your library, large Play and Pause buttons and larger text. Everything else is hidden, not deleted. Turn it off here to get it all back.")
+            }
+            if !simple || store.sources.count > 1 {
             Section {
                 NavigationLink { LibrariesSettings() } label: {
                     HStack(spacing: 12) {
@@ -87,6 +95,8 @@ struct SettingsView: View {
                     }
                 }
             }
+            }
+            if !simple {
             Section {
                 NavigationLink { StatsView() } label: { SettingLabel("Listening stats", symbol: "chart.bar.fill", color: .red) }
             }
@@ -130,6 +140,7 @@ struct SettingsView: View {
             } footer: {
                 Text(store.isOwner ? "Library refresh, server tools, storage and logs." : "Library refresh, storage and logs.")
             }
+            }   // end of everything Simple view hides
             Section {
                 Button("Sign out", role: .destructive) { signingOut = true }
             } header: { Text("Account") }
@@ -426,4 +437,77 @@ enum Scope {
         return serverID == first ? "" : String(serverID.prefix(16))
     }
     static func key(_ k: String) -> String { server.isEmpty ? k : "\(k)@\(server)" }
+}
+
+
+// Makes Shelf easier to see and tap. Each setting only ever makes things larger or calmer than your iPhone's own settings,
+// never smaller, and Simple view includes larger text and controls.
+struct AccessibilityStyle: ViewModifier {
+    @AppStorage("a11yTextSize") private var textSize = "system"
+    @AppStorage("a11yBold") private var bold = false
+    @AppStorage("a11yBigControls") private var bigControls = false
+    @AppStorage("a11yReduceMotion") private var reduceMotion = false
+    @AppStorage("simpleView") private var simple = false
+    @Environment(\.dynamicTypeSize) private var systemSize
+    @Environment(\.legibilityWeight) private var systemWeight
+    @Environment(\.controlSize) private var systemControl
+
+    static func size(_ choice: String) -> DynamicTypeSize? {
+        if choice == "large" { return DynamicTypeSize.xLarge }
+        if choice == "larger" { return DynamicTypeSize.xxxLarge }
+        if choice == "largest" { return DynamicTypeSize.accessibility1 }
+        return nil
+    }
+    private var size: DynamicTypeSize {
+        max(systemSize, Self.size(textSize) ?? systemSize, simple ? .xLarge : systemSize)
+    }
+    func body(content: Content) -> some View {
+        content
+            .environment(\.dynamicTypeSize, size)
+            .environment(\.legibilityWeight, bold ? .bold : systemWeight)
+            .environment(\.controlSize, bigControls || simple ? .large : systemControl)
+            .transaction { if reduceMotion { $0.animation = nil } }
+    }
+}
+
+struct AccessibilitySettings: View {
+    @AppStorage("a11yTextSize") private var textSize = "system"
+    @AppStorage("a11yBold") private var bold = false
+    @AppStorage("a11yBigControls") private var bigControls = false
+    @AppStorage("a11yReduceMotion") private var reduceMotion = false
+    @AppStorage("reduceHaptics") private var reduceHaptics = false
+    @AppStorage("simpleView") private var simple = false
+
+    var body: some View {
+        Form {
+            Section {
+                Picker("Text size", selection: $textSize) {
+                    Text("Match iPhone").tag("system"); Text("Large").tag("large")
+                    Text("Larger").tag("larger"); Text("Largest").tag("largest")
+                }
+                Toggle("Bold text", isOn: $bold)
+                Text("Every book title, chapter and button in Shelf reads at about this size.")
+                    .font(.system(.body, design: .serif)).padding(.vertical, 4)
+            } header: { Text("Reading") } footer: {
+                Text("Shelf already follows the text size you set in your iPhone’s Settings › Accessibility › Display & Text Size. These make it larger or bolder still, inside Shelf only.")
+            }
+            Section {
+                Toggle("Larger buttons", isOn: $bigControls)
+                Toggle("Reduce motion", isOn: $reduceMotion)
+                Toggle("Reduce haptics", isOn: $reduceHaptics)
+            } header: { Text("Controls") } footer: {
+                Text("Reduce motion turns off the sliding and fading between screens. Reduce haptics turns off the vibrations Shelf adds itself.")
+            }
+            Section {
+                Toggle("Simple view", isOn: $simple)
+            } footer: {
+                Text("Fewer buttons and menus: just your current book, your library and large controls. Good for anyone who wants Shelf to be as plain as possible.")
+            }
+            Section {
+                Text("Shelf’s buttons are labeled for VoiceOver. Increase Contrast, Reduce Transparency, Button Shapes and Voice Control are set in your iPhone’s Settings › Accessibility, and Shelf’s standard controls follow them.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle("Accessibility").navigationBarTitleDisplayMode(.inline)
+    }
 }

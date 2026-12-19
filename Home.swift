@@ -254,6 +254,7 @@ struct HomeView: View {
     @Environment(Player.self) private var player
     @Environment(Downloads.self) private var downloads
     @AppStorage("homeHidden") private var hidden = ""
+    @AppStorage("simpleView") private var simple = false
     @AppStorage("offline") private var offline = false
     @AppStorage("coverSize") private var size = 150.0
     @State private var search = ""
@@ -275,12 +276,32 @@ struct HomeView: View {
         }
     }
 
+    // Simple view: the book you were listening to, large, with one button; then a row of other books.
+    @ViewBuilder private var simpleContent: some View {
+        let resume = books("Continue listening")
+        if let first = resume.first { SimpleResumeCard(book: first) }
+        simpleRow("Keep listening", Array(resume.dropFirst()))
+        simpleRow("New books", books("Recently added"))
+    }
+    @ViewBuilder private func simpleRow(_ title: String, _ list: [Item]) -> some View {
+        if !list.isEmpty {
+            Text(title).font(.system(.title2, design: .serif, weight: .semibold))
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 16) {
+                    ForEach(list) { BookTile(book: $0).frame(width: max(size, 170)) }
+                }
+            }
+        }
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     if !search.isEmpty {
                         BookGrid(books: store.all(downloads).filter { store.matches($0, search) }.sorted(by: byTitle))
+                    } else if simple {
+                        simpleContent
                     } else {
                         ForEach(names.filter { !hidden.contains($0) }, id: \.self) { name in
                             let list = books(name)
@@ -309,6 +330,7 @@ struct HomeView: View {
                     }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    if !simple {
                     NavigationLink(value: DownloadsRoute(onlyCollected: false)) { DownloadBadge() }.accessibilityLabel("Downloads")
                     Menu {
                         ForEach(names, id: \.self) { n in
@@ -316,6 +338,7 @@ struct HomeView: View {
                                                     set: { hidden = $0 ? hidden.replacingOccurrences(of: n + ";", with: "") : hidden + n + ";" }))
                         }
                     } label: { Image(systemName: "slider.horizontal.3") }.accessibilityLabel("Customize Home")
+                    }
                 }
             }
         }
@@ -326,9 +349,14 @@ struct LibraryTab: View {
     @Environment(LibraryStore.self) private var store
     @Environment(Player.self) private var player
     @Environment(Downloads.self) private var downloads
-    @AppStorage("sort") private var sort = "Title"
+    @AppStorage("sort") private var savedSort = "Title"
     private var filters = LibraryFilters()
-    @AppStorage("libraryLayout") private var layout = "grid"
+    @AppStorage("libraryLayout") private var savedLayout = "grid"
+    @AppStorage("simpleView") private var simple = false
+    @AppStorage("libraryMode") private var mode = "books"   // "books" or "authors"
+    // Simple view is always an A–Z list of every book, whatever sorting and filters were saved.
+    private var sort: String { simple ? "Title" : savedSort }
+    private var layout: String { simple ? "list" : savedLayout }
     @AppStorage("offline") private var offline = false
     @State private var search = ""
     @State private var jump: String?
@@ -337,11 +365,11 @@ struct LibraryTab: View {
 
     private var shown: [Item] {
         ordered(store.all(downloads).filter { b in
-            (search.isEmpty || store.matches(b, search)) && filters.includes(b, store: store, player: player, downloads: downloads)
-        }, by: sort)
+            (search.isEmpty || store.matches(b, search)) && (simple || filters.includes(b, store: store, player: player, downloads: downloads))
+        }, by: byAuthor ? "Author" : sort)
     }
-    // Sorting by author shows the authors themselves, each leading to their books.
-    private var byAuthor: Bool { sort == "Author" }
+    // The Authors side of the Books | Authors control shows the authors themselves, each leading to their books.
+    private var byAuthor: Bool { !simple && mode == "authors" }
     // Passed in explicitly so `init` stays usable from other files.
     init(reload: @escaping () async -> Void) { self.reload = reload }
 
@@ -365,7 +393,7 @@ struct LibraryTab: View {
                 }
             }
             .overlay(alignment: .trailing) {
-                if sort == "Title" || sort == "Author" {
+                if sort == "Title" || byAuthor {
                     Scrubber(pick: { l in letter = l; jump = target(l, list, authors) }, end: { letter = nil; jump = nil })
                 }
             }
@@ -374,21 +402,36 @@ struct LibraryTab: View {
             .onAppear {
                 // Progress used to be part of "Show"; move a saved choice over.
                 if ["In progress", "Not started", "Unfinished", "Finished"].contains(filters.show) { filters.progress = filters.show; filters.show = "All" }
+                // Authors used to be a way of sorting; it is now its own side of the control at the top.
+                if savedSort == "Author" { savedSort = "Title"; mode = "authors" }
             }
-            .safeAreaInset(edge: .top, spacing: 0) { OfflineBanner() }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                VStack(spacing: 0) {
+                    OfflineBanner()
+                    if !simple {
+                        Picker("Browse by", selection: $mode) { Text("Books").tag("books"); Text("Authors").tag("authors") }
+                            .pickerStyle(.segmented).padding(.horizontal).padding(.vertical, 6)
+                    }
+                }.background(.bar)
+            }
             .navigationTitle(store.sources.count > 1 ? store.current?.libraryTitle ?? "Library" : "Library")
-            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search books")
+            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: byAuthor ? "Search authors and books" : "Search books")
             .navigationDestination(for: Item.self) { BookView(book: $0) }
             .navigationDestination(for: AuthorRoute.self) { AuthorView(name: $0.name) }
             .refreshable { await reload() }
             .toolbar {
+                if !simple {
                 NavigationLink { DownloadsView(list: false) } label: { DownloadBadge() }
                 Menu {
                     if store.sources.count > 1 { Menu("Switch library", systemImage: "books.vertical.circle") { SourceMenu() } }
-                    LayoutPicker(layout: $layout)
-                    Picker("Sort by", selection: $sort) { ForEach(["Title", "Author", "Recently added", "Release date", "Rating"], id: \.self) { Text($0) } }
+                    LayoutPicker(layout: $savedLayout)
+                    // Authors are always A–Z, so sorting applies to books only.
+                    if !byAuthor {
+                        Picker("Sort by", selection: $savedSort) { ForEach(["Title", "Recently added", "Release date", "Rating"], id: \.self) { Text($0) } }
+                    }
                     FilterPickers()
                 } label: { Image(systemName: filters.active(store) ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle") }
+                }
             }
         }
     }
@@ -476,4 +519,36 @@ final class TabProbe: UIViewController, UITabBarControllerDelegate {
     }
     override func responds(to s: Selector!) -> Bool { super.responds(to: s) || (Self.original?.responds(to: s) ?? false) }
     override func forwardingTarget(for s: Selector!) -> Any? { Self.original?.responds(to: s) == true ? Self.original : super.forwardingTarget(for: s) }
+}
+
+
+// Simple view's main button: the book you were listening to, with one large Resume or Pause.
+struct SimpleResumeCard: View {
+    @Environment(Player.self) private var player
+    let book: Item
+    @State private var starting = false
+    private var loaded: Bool { player.book?.id == book.id }
+    private var playing: Bool { loaded && player.playing }
+    var body: some View {
+        VStack(spacing: 14) {
+            NavigationLink(value: book) {
+                VStack(spacing: 10) {
+                    Cover(book: book).frame(maxWidth: 220)
+                    Text(book.title).font(.system(.title2, design: .serif, weight: .bold)).multilineTextAlignment(.center)
+                    Text(book.author).foregroundStyle(.secondary)
+                }.frame(maxWidth: .infinity)
+            }.buttonStyle(.plain)
+            if let m = player.marks[book.id] { ProgressView(value: m.progress) }
+            Button {
+                if loaded { player.toggle() }
+                else { starting = true; Task { try? await Services.start(book); starting = false } }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: playing ? "pause.fill" : "play.fill")
+                    Text(playing ? "Pause" : "Resume")
+                }.font(.title2.weight(.semibold)).frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent).controlSize(.extraLarge).disabled(starting)
+        }
+    }
 }
