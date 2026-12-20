@@ -115,6 +115,8 @@ phone and your server.
 <td valign="top">
 
 ### Server tools (owners only)
+- Scan library: tell Plex or Audiobookshelf to look for new files, then reload when it's done
+- Library health: lists books with no cover, description, author or narrator, possible duplicates, and gaps in file numbering
 - Suggested collections: Shelf spots series in your library and makes them into Plex collections in one tap
 - Fix bad matches using Audible, Apple Books or Open Library
 - Edit book details, browse folders, check file info
@@ -259,6 +261,7 @@ It's all SwiftUI, with no third-party packages.
 | `Match.swift`, `Extras.swift`, `Info.swift` | Catalog lookups, editing, listening log, car mode, file info |
 | `Log.swift` | The log: what gets written, how it's kept small and private, and crash reports from iOS |
 | `Advanced.swift` | Settings › Advanced, the log viewer and export, and the Report an issue row |
+| `Scan.swift`, `Health.swift` | Scan library, and the Library health report |
 | `Report.swift` | The report email, and the "Encountered Critical Error" prompt that offers to send it |
 
 A few things worth knowing if you dig in:

@@ -28,6 +28,8 @@ struct AdvancedSettings: View {
                             SettingLabel("Folders", symbol: "folder.fill", color: .cyan)
                         }
                     }
+                    if store.server.canScan { ScanLibraryRow() }
+                    NavigationLink { LibraryHealthView() } label: { SettingLabel("Library health", symbol: "stethoscope", color: .pink) }
                     NavigationLink { SuggestedView() } label: { SettingLabel("Suggested collections", symbol: "rectangle.stack.badge.plus", color: .purple) }
                     NavigationLink { FixAllView() } label: { SettingLabel("Fix matches", symbol: "wand.and.stars", color: .mint) }
                 } header: { Text("Server tools") } footer: { Text("Only you see these, because you own this server.") }

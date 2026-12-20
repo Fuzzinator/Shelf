@@ -556,6 +556,11 @@ import Observation
         body.append(Data("\r\n--\(edge)--\r\n".utf8))
         try await call("POST", "api/items/\(id)/cover", body: body, type: "multipart/form-data; boundary=\(edge)", timeout: 120)
     }
+    var canScan: Bool { true }
+    // Starts a scan of this library. The server carries on in the background, and has no way to ask how it's going.
+    func scanLibrary() async throws {
+        try await call("POST", "api/libraries/\(libraryID)/scan")
+    }
     // Deletes one audio file from disk. Once a book has none left, its entry is removed too; other files stay.
     func delete(_ id: String) async throws {
         let (itemID, file) = split(id)

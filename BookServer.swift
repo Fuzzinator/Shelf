@@ -115,6 +115,10 @@ struct PlaybackUpdate {
     func setCover(_ id: String, jpeg: Data) async throws
     func setCover(_ id: String, link: String) async throws
     func delete(_ id: String) async throws
+    // Telling the server to look for new and changed files. `isScanning` is nil when the server can't say.
+    var canScan: Bool { get }
+    func scanLibrary() async throws
+    func isScanning() async -> Bool?
 }
 
 extension BookServer {
@@ -151,4 +155,7 @@ extension BookServer {
     func setCover(_ id: String, jpeg: Data) async throws { throw UnsupportedError() }
     func setCover(_ id: String, link: String) async throws { throw UnsupportedError() }
     func delete(_ id: String) async throws { throw UnsupportedError() }
+    var canScan: Bool { false }
+    func scanLibrary() async throws { throw UnsupportedError() }
+    func isScanning() async -> Bool? { nil }
 }

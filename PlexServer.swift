@@ -8,6 +8,17 @@ private struct Sections: Decodable {
     struct Section: Decodable { let key, title, type: String }
     var Directory: [Section]?
 }
+// Plex writes true/false as a boolean, 0/1 or text, depending on the version.
+private struct LooseFlag: Decodable {
+    let on: Bool
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if let b = try? c.decode(Bool.self) { on = b }
+        else if let n = try? c.decode(Int.self) { on = n != 0 }
+        else if let s = try? c.decode(String.self) { on = ["1", "true"].contains(s.lowercased()) }
+        else { on = false }
+    }
+}
 struct Server: Decodable, Identifiable {
     struct Link: Decodable { let uri: String; let local, relay: Bool; var address: String?; var port: Int? }
     let name, provides, clientIdentifier: String
@@ -506,6 +517,20 @@ struct Server: Decodable, Identifiable {
     }
     func delete(_ id: String) async throws {
         _ = try await data(url(base!, "/library/metadata/\(id)", token: token), method: "DELETE")
+    }
+    var canScan: Bool { true }
+    // Starts a scan of this library. Plex answers at once and keeps scanning in the background.
+    func scanLibrary() async throws {
+        _ = try await data(url(base!, "/library/sections/\(library!)/refresh", token: token))
+    }
+    // Plex lists a section as refreshing while it scans. If a version doesn't say, this is nil.
+    func isScanning() async -> Bool? {
+        struct Section: Decodable { let key: String; var refreshing: LooseFlag? }
+        struct List: Decodable { var Directory: [Section]? }
+        guard let b: Box<List> = try? await get(url(base!, "/library/sections", token: token)),
+              let section = b.MediaContainer.Directory?.first(where: { $0.key == library }),
+              let flag = section.refreshing else { return nil }
+        return flag.on
     }
     func changeServer() {
         ["base", "token", "library", "server", "manual"].forEach { UserDefaults.standard.removeObject(forKey: $0) }
