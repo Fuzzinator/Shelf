@@ -403,6 +403,7 @@ struct BookView: View {
 
     @Environment(\.horizontalSizeClass) private var sizeClass
     @AppStorage("simpleView") private var simple = false
+    @AppStorage("whereWasI") private var whereWasI = true
     private var current: Item { store.known[book.id] ?? book }
     @State private var sheet: String?
     // This book is the one playing right now, so the button pauses it rather than starting it.
@@ -428,35 +429,13 @@ struct BookView: View {
                         Text(playingThis ? "Pause" : player.marks[book.id] == nil ? "Play" : "Resume")
                     }.font(simple ? Font.title2.weight(.semibold) : Font.body).frame(maxWidth: .infinity)
                 }.buttonStyle(.borderedProminent).controlSize(simple ? .extraLarge : .large).disabled(tracks.isEmpty && !playingThis)
-                // Needs the book's text, and somewhere you stopped.
-                if player.marks[book.id] != nil, BookText.available(for: book.id) {
-                    Button { sheet = "recap" } label: {
-                        Label("Where was I?", systemImage: "text.book.closed").font(simple ? Font.title3 : Font.body).frame(maxWidth: .infinity)
-                    }.buttonStyle(.bordered).controlSize(simple ? .extraLarge : .large)
-                }
+                // Everything below is hidden in Simple view, which keeps only the big Resume button.
                 if !simple {
-                if let p = downloads.progress[book.id] {
-                    ProgressView(value: p) { Text(p == 0 ? "Starting download…" : "Downloading \(Int(p * 100))%") }
-                    Button("Cancel download") { downloads.remove(book.id) }.buttonStyle(.borderless)
-                } else if downloads.saved[book.id] != nil {
-                    Button("Remove download", role: .destructive) { player.removal = current }.buttonStyle(.borderless)
-                } else {
-                    Button("Download", systemImage: "arrow.down.circle") { downloads.start(book, tracks: tracks, server: store.server) }
-                        .buttonStyle(.borderless).disabled(tracks.isEmpty)
-                    if let e = downloads.error { Text(e).foregroundStyle(.red) }
+                    actionRow
+                    if let e = downloads.error, downloads.progress[book.id] == nil, downloads.saved[book.id] == nil {
+                        Text(e).font(.footnote).foregroundStyle(.red)
+                    }
                 }
-                let listed = ReadingList.shared.contains(book.id)
-                Button(listed ? "On your Reading List" : "Add to Reading List", systemImage: listed ? "checkmark.circle.fill" : "text.badge.plus") {
-                    if listed { ReadingList.shared.remove(book.id) } else { ReadingList.shared.add(current) }
-                }.buttonStyle(.borderless)
-                EbookButton(book: current)
-                if let count = player.bookmarks[book.id]?.count {
-                    Button("Bookmarks (\(count))", systemImage: "bookmark") { sheet = "bookmarks" }.buttonStyle(.borderless)
-                }
-                if BookText.available(for: book.id) {
-                    Button("Search in book", systemImage: "text.magnifyingglass") { sheet = "search" }.buttonStyle(.borderless)
-                }
-                }   // end of !simple
                 if let s = info?.summary ?? current.summary, !s.isEmpty { Text(rich(s)).font(.system(.callout, design: .serif)).lineSpacing(3).multilineTextAlignment(.leading) }
                 if let error { Text(error).foregroundStyle(.red) }
             }
@@ -485,6 +464,66 @@ struct BookView: View {
                 }.buttonStyle(.borderless)
                 }
             }
+    }
+
+    // One quiet row under Resume: things you do to the book. Text tools that need a saved spot or the
+    // book's text live in a single menu, which isn't drawn when none of them apply.
+    private var actionRow: some View {
+        HStack(alignment: .top, spacing: 4) {
+            downloadButton
+            readingListButton
+            EbookButton(book: current)
+            bookTextMenu
+        }
+        .labelStyle(StackedLabel())
+        .buttonStyle(.borderless)
+        .padding(.top, 4)
+    }
+
+    @ViewBuilder private var downloadButton: some View {
+        if let p = downloads.progress[book.id] {
+            Menu {
+                Button("Cancel download", role: .destructive) { downloads.remove(book.id) }
+            } label: {
+                VStack(spacing: 4) {
+                    ZStack {
+                        if p == 0 { ProgressView() } else { ProgressView(value: p).progressViewStyle(.circular) }
+                    }.frame(height: 26)
+                    Text(p == 0 ? "Starting…" : "\(Int(p * 100))%").font(.caption.monospacedDigit())
+                }.frame(maxWidth: .infinity)
+            }
+            .accessibilityLabel(p == 0 ? "Starting download" : "Downloading \(Int(p * 100)) percent")
+            .accessibilityHint("Opens a menu to cancel")
+        } else if downloads.saved[book.id] != nil {
+            Button { player.removal = current } label: { Label("Downloaded", systemImage: "checkmark.circle.fill") }
+                .accessibilityHint("Removes the download")
+        } else {
+            Button { downloads.start(book, tracks: tracks, server: store.server) } label: { Label("Download", systemImage: "arrow.down.circle") }
+                .disabled(tracks.isEmpty)
+        }
+    }
+
+    private var readingListButton: some View {
+        let listed = ReadingList.shared.contains(book.id)
+        return Button {
+            if listed { ReadingList.shared.remove(book.id) } else { ReadingList.shared.add(current) }
+        } label: {
+            Label(listed ? "On list" : "Reading list", systemImage: listed ? "checkmark.circle.fill" : "text.badge.plus")
+        }
+        .accessibilityLabel(listed ? "On your Reading List" : "Add to Reading List")
+    }
+
+    @ViewBuilder private var bookTextMenu: some View {
+        let hasText = BookText.available(for: book.id)
+        let recap = whereWasI && hasText && player.marks[book.id] != nil
+        let bookmarks = player.bookmarks[book.id]?.count ?? 0
+        if recap || hasText || bookmarks > 0 {
+            Menu {
+                if recap { Button("Where was I?", systemImage: "text.book.closed") { sheet = "recap" } }
+                if hasText { Button("Search in book", systemImage: "text.magnifyingglass") { sheet = "search" } }
+                if bookmarks > 0 { Button("Bookmarks (\(bookmarks))", systemImage: "bookmark") { sheet = "bookmarks" } }
+            } label: { Label("Book text", systemImage: "text.book.closed") }
+        }
     }
 
     var body: some View {
@@ -538,6 +577,7 @@ struct NowPlayingView: View {
     @State private var noting: PinnedSpot?
     @AppStorage("chapterTime") private var chapterTime = true   // redraws the bar when Use Chapter Time changes
     @AppStorage("simpleView") private var simple = false
+    @AppStorage("whereWasI") private var whereWasI = true
 
     var body: some View {
         if let book = player.book, player.tracks.indices.contains(player.index) {
@@ -599,7 +639,7 @@ struct NowPlayingView: View {
                 Button("Bookmarks", systemImage: "bookmark") { panel = "bookmarks" }
                 if BookText.available(for: book.id) {
                     Button("Search in book", systemImage: "text.magnifyingglass") { panel = "search" }
-                    Button("Where was I?", systemImage: "text.book.closed") { panel = "recap" }
+                    if whereWasI { Button("Where was I?", systemImage: "text.book.closed") { panel = "recap" } }
                 }
                 Button("Playback settings", systemImage: "slider.horizontal.3") { panel = "prefs" }
                 Button("Listening log", systemImage: "clock.arrow.circlepath") { panel = "log" }
@@ -921,5 +961,16 @@ struct OfflineBanner: View {
                 Text("Shelf will reconnect to your server, show your whole library and sync your listening progress.")
             }
         }
+    }
+}
+
+
+// Icon over a short caption, so a row of four actions stays compact and readable.
+struct StackedLabel: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        VStack(spacing: 4) {
+            configuration.icon.font(.title3).frame(height: 26)
+            configuration.title.font(.caption).lineLimit(1).minimumScaleFactor(0.8)
+        }.frame(maxWidth: .infinity)
     }
 }
