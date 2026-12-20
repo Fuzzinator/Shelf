@@ -282,25 +282,6 @@ The app only connects to:
 - **plex.tv**, to sign in and find your servers
 - **Audible, Apple Books and Open Library**, but only when you use *Find match*
 
-## Building it
-
-<details>
-<summary><b>With a Mac and Xcode</b></summary>
-
-<br>
-
-The project file is generated from `project.yml` with [XcodeGen](https://github.com/yonaskolb/XcodeGen).
-
-```sh
-brew install xcodegen
-xcodegen generate
-open Shelf.xcodeproj
-```
-
-Set your own team and bundle ID under *Signing & Capabilities* and run it on your phone.
-
-</details>
-
 ## Logging
 
 Use `Log` anywhere in the app:
