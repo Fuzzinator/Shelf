@@ -428,6 +428,12 @@ struct BookView: View {
                         Text(playingThis ? "Pause" : player.marks[book.id] == nil ? "Play" : "Resume")
                     }.font(simple ? Font.title2.weight(.semibold) : Font.body).frame(maxWidth: .infinity)
                 }.buttonStyle(.borderedProminent).controlSize(simple ? .extraLarge : .large).disabled(tracks.isEmpty && !playingThis)
+                // Needs the book's text, and somewhere you stopped.
+                if player.marks[book.id] != nil, BookText.available(for: book.id) {
+                    Button { sheet = "recap" } label: {
+                        Label("Where was I?", systemImage: "text.book.closed").font(simple ? Font.title3 : Font.body).frame(maxWidth: .infinity)
+                    }.buttonStyle(.bordered).controlSize(simple ? .extraLarge : .large)
+                }
                 if !simple {
                 if let p = downloads.progress[book.id] {
                     ProgressView(value: p) { Text(p == 0 ? "Starting download…" : "Downloading \(Int(p * 100))%") }
@@ -446,6 +452,9 @@ struct BookView: View {
                 EbookButton(book: current)
                 if let count = player.bookmarks[book.id]?.count {
                     Button("Bookmarks (\(count))", systemImage: "bookmark") { sheet = "bookmarks" }.buttonStyle(.borderless)
+                }
+                if BookText.available(for: book.id) {
+                    Button("Search in book", systemImage: "text.magnifyingglass") { sheet = "search" }.buttonStyle(.borderless)
                 }
                 }   // end of !simple
                 if let s = info?.summary ?? current.summary, !s.isEmpty { Text(rich(s)).font(.system(.callout, design: .serif)).lineSpacing(3).multilineTextAlignment(.leading) }
@@ -556,6 +565,8 @@ struct NowPlayingView: View {
             .sheet(isPresented: Binding(get: { panel == "log" }, set: { if !$0 { panel = nil } })) { LogView() }
             .sheet(isPresented: Binding(get: { panel == "bookmarks" }, set: { if !$0 { panel = nil } })) { BookmarksView(book: book) }
             .sheet(isPresented: Binding(get: { panel == "prefs" }, set: { if !$0 { panel = nil } })) { BookPrefsView(book: book) }
+            .sheet(isPresented: Binding(get: { panel == "search" }, set: { if !$0 { panel = nil } })) { BookSearchView(book: book) }
+            .sheet(isPresented: Binding(get: { panel == "recap" }, set: { if !$0 { panel = nil } })) { WhereWasIView(book: book) }
             .sheet(item: $noting) { NoteEditor(spot: $0) }
             .sheet(isPresented: Binding(get: { panel == "ebook" }, set: { if !$0 { panel = nil } })) {
                 EbookSetup(book: book) { _ in
@@ -586,6 +597,10 @@ struct NowPlayingView: View {
                 Button("Read along", systemImage: "book") { panel = LiveText.preferred(book.id) ? "live" : EbookLibrary.shared.has(book.id) ? "reader" : "ebook" }
                 Button("Chapters", systemImage: "list.bullet") { panel = "chapters" }
                 Button("Bookmarks", systemImage: "bookmark") { panel = "bookmarks" }
+                if BookText.available(for: book.id) {
+                    Button("Search in book", systemImage: "text.magnifyingglass") { panel = "search" }
+                    Button("Where was I?", systemImage: "text.book.closed") { panel = "recap" }
+                }
                 Button("Playback settings", systemImage: "slider.horizontal.3") { panel = "prefs" }
                 Button("Listening log", systemImage: "clock.arrow.circlepath") { panel = "log" }
                 Button("Car mode", systemImage: "car") { panel = "car" }

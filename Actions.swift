@@ -37,6 +37,10 @@ struct BookMenu: View {
         }
         if book.folder == nil { Button("Book info", systemImage: "info.circle") { sheet = "info" } }
         Button("Bookmarks", systemImage: "bookmark") { sheet = "bookmarks" }
+        if BookText.available(for: book.id) {
+            Button("Search in book", systemImage: "text.magnifyingglass") { sheet = "search" }
+            if player.marks[book.id] != nil { Button("Where was I?", systemImage: "text.book.closed") { sheet = "recap" } }
+        }
         Button("Playback settings", systemImage: "slider.horizontal.3") { sheet = "prefs" }
         Button("Mark as listened", systemImage: "checkmark.circle") { mark(true) }
         Button("Mark as unlistened", systemImage: "circle") { mark(false) }
@@ -89,6 +93,8 @@ struct BookSheets: ViewModifier {
             else if sheet == "delete" { DeleteSheet(doomed: Doomed(name: book.title) { try await store.server.tracks(book) }) }
             else if sheet == "bookmarks" { BookmarksView(book: book) }
             else if sheet == "prefs" { BookPrefsView(book: book) }
+            else if sheet == "search" { BookSearchView(book: book) }
+            else if sheet == "recap" { WhereWasIView(book: book) }
             else { BookInfoView(book: book) }
         }
     }

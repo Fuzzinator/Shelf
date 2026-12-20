@@ -36,6 +36,11 @@ import SwiftUI
         if bookID == book.id { words = []; covered = []; failures = 0; rebuild() }
     }
     static func hasSaved(_ id: String) -> Bool { FileManager.default.fileExists(atPath: shared.file(id).path) }
+    // What has been written out for a book so far, read from the saved file without opening the live view.
+    static func savedSentences(_ id: String) -> [TranscriptFile.Sentence] {
+        guard let data = try? Data(contentsOf: shared.file(id)), let saved = try? JSONDecoder().decode(Saved.self, from: data) else { return [] }
+        return Transcription.sentences(saved.words.sorted { $0.s < $1.s })
+    }
     var hasText: Bool { !sentences.isEmpty }
 
     // Books being read with live text, so "Read along" goes straight back to it.

@@ -8,6 +8,7 @@ struct PinnedSpot: Codable, Identifiable, Hashable {
     var seconds: Double
     var date = Date()
     var note = ""
+    var quote: String? = nil   // the last sentences before the spot, when the book's text is known
 
     // Finds the file by the server's id first, in case the list has changed since the bookmark was made.
     func index(in tracks: [Item]) -> Int {
@@ -46,10 +47,14 @@ extension Player {
     // Bookmarks where you are now. Tapping twice in the same place gives back the same bookmark.
     func addBookmark() -> PinnedSpot? {
         guard let id = book?.id, tracks.indices.contains(index) else { return nil }
-        if let same = bookmarks[id]?.first(where: { $0.index(in: tracks) == index && abs($0.seconds - time) < 2 }) { return same }
+        if let same = bookmarks[id]?.first(where: { $0.index(in: tracks) == index && abs($0.seconds - time) < 2 }) {
+            if same.quote == nil { captureQuote(for: same) }
+            return same
+        }
         let spot = PinnedSpot(track: index, trackID: tracks[index].ratingKey, seconds: time)
         bookmarks[id, default: []].append(spot)
         persistBookData()
+        captureQuote(for: spot)   // the words arrive a moment later, if the book has text
         return spot
     }
     // Found by the bookmark's own id, so a note still lands if the queue moves to another book while you type.
@@ -116,10 +121,16 @@ struct BookmarksView: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text("\(chapter(spot)) · \(clock(spot.seconds))").foregroundStyle(.primary)
+                                if let quote = spot.quote, !quote.isEmpty {
+                                    Text("“\(quote)”").font(.system(.subheadline, design: .serif)).italic().foregroundStyle(.secondary).lineLimit(4)
+                                }
                                 if !spot.note.isEmpty { Text(spot.note).font(.subheadline).foregroundStyle(.primary) }
                                 Text(spot.date.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
                             }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                         }.disabled(tracks.isEmpty)
+                        if let quote = spot.quote, !quote.isEmpty {
+                            ShareLink(item: shareText(quote)) { Image(systemName: "square.and.arrow.up") }.accessibilityLabel("Share quote")
+                        }
                         Button { editing = spot } label: { Image(systemName: "square.and.pencil") }.accessibilityLabel("Edit note")
                     }
                     .buttonStyle(.borderless)
@@ -136,10 +147,25 @@ struct BookmarksView: View {
             .toolbar { Button("Done") { dismiss() } }
             .sheet(item: $editing) { NoteEditor(spot: $0) }
             .task {
-                if let local = downloads.saved[book.id]?.tracks { tracks = local; return }
-                do { tracks = try await store.server.tracks(book) } catch { failed = true }
+                if let local = downloads.saved[book.id]?.tracks { tracks = local }
+                else { do { tracks = try await store.server.tracks(book) } catch { failed = true } }
+                await fillQuotes()
             }
         }
+    }
+    // Bookmarks made before the book had text, or before this existed, get their words now.
+    private func fillQuotes() async {
+        let missing = player.spots(for: book.id).filter { $0.quote == nil }
+        guard !missing.isEmpty, !tracks.isEmpty, BookText.available(for: book.id),
+              let index = await BookText.shared.index(for: book, tracks: tracks) else { return }
+        for spot in missing {
+            let t = BookClock.bookSeconds(track: spot.index(in: tracks), seconds: spot.seconds, tracks: tracks)
+            let quote = BookText.words(before: t, in: index.sentences)
+            if !quote.isEmpty { player.setQuote(quote, on: spot.id) }
+        }
+    }
+    private func shareText(_ quote: String) -> String {
+        "“\(quote)”\n— " + (book.author.isEmpty ? "" : book.author + ", ") + book.title
     }
     private func chapter(_ spot: PinnedSpot) -> String {
         guard !tracks.isEmpty else { return "Part \(spot.track + 1)" }
@@ -154,7 +180,11 @@ struct NoteEditor: View {
     @Environment(\.dismiss) private var dismiss
     let spot: PinnedSpot
     @State private var text = ""
+    @State private var quoteText = ""
+    @State private var quoteEdited = false
     @FocusState private var typing: Bool
+    // The words can turn up a moment after the editor opens, so they're read from the bookmark itself.
+    private var savedQuote: String? { player.bookmarks.values.joined().first { $0.id == spot.id }?.quote }
 
     var body: some View {
         NavigationStack {
@@ -162,6 +192,13 @@ struct NoteEditor: View {
                 Section("Note at \(clock(spot.seconds))") {
                     TextField("What do you want to remember?", text: $text, axis: .vertical)
                         .lineLimit(3...10).focused($typing)
+                }
+                if savedQuote != nil || quoteEdited {
+                    Section {
+                        TextField("The words", text: Binding(get: { quoteEdited ? quoteText : savedQuote ?? "" },
+                                                            set: { quoteText = $0; quoteEdited = true }), axis: .vertical)
+                            .font(.system(.body, design: .serif)).lineLimit(2...8)
+                    } header: { Text("The words") } footer: { Text("The last sentences before this spot, from the book’s text. Trim them to just the line you want.") }
                 }
                 Button("Delete bookmark", role: .destructive) {
                     player.removeBookmark(spot.id)
@@ -171,7 +208,10 @@ struct NoteEditor: View {
             .navigationTitle("Bookmark").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { dismiss() } }
             .onAppear { text = spot.note; typing = true }
-            .onDisappear { player.setNote(text, on: spot.id) }
+            .onDisappear {
+                player.setNote(text, on: spot.id)
+                if quoteEdited { player.setQuote(quoteText, on: spot.id) }
+            }
         }
         .presentationDetents([.medium, .large])
     }
