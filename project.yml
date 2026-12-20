@@ -21,8 +21,8 @@ targets:
       TARGETED_DEVICE_FAMILY: "1,2"
       CODE_SIGN_ENTITLEMENTS: Shelf.entitlements
       ENABLE_USER_SCRIPT_SANDBOXING: "NO"
-    # An unsigned build carries no entitlements, so Sideloadly wouldn't know the app and widgets share a folder.
-    # This writes them in with a placeholder signature, which Sideloadly then replaces.
+    # An unsigned build carries no entitlements, so the app and widgets wouldn't know they share a folder.
+    # This writes them in with an ad hoc signature.
     postBuildScripts:
       - name: Add entitlements to unsigned builds
         basedOnDependencyAnalysis: false

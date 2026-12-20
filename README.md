@@ -301,26 +301,6 @@ Set your own team and bundle ID under *Signing & Capabilities* and run it on you
 
 </details>
 
-<details>
-<summary><b>Without a Mac (GitHub Actions and Sideloadly)</b></summary>
-
-<br>
-
-1. Fork this repo. The workflow in `.github/workflows/build.yml` builds an unsigned `Shelf.ipa`.
-2. Go to the **Actions** tab, run **Build IPA**, and download the *Shelf* artifact once it's green.
-3. Install [Sideloadly](https://sideloadly.io), plug in your iPhone, drag `Shelf.ipa` in, and sign in with your Apple ID.
-4. On the phone, turn on **Settings › Privacy & Security › Developer Mode**, then trust your Apple ID under
-   **Settings › General › VPN & Device Management**.
-
-Leave Sideloadly's option to remove app extensions turned off, or the widgets won't be installed. Sharing book
-details with the widgets needs an App Group, which a free Apple ID may not get; Settings › Widgets says whether
-it worked.
-
-With a free Apple ID the app expires after 7 days. Sideloadly can refresh it for you, and reinstalling doesn't
-wipe your downloads.
-
-</details>
-
 ## Logging
 
 Use `Log` anywhere in the app:

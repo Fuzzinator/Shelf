@@ -40,8 +40,8 @@ struct WidgetSnapshot: Codable {
     }
 }
 
-// The folder the app and widgets both see (an App Group). Sideloading tools rename the group when they sign,
-// so read the name out of the signing profile and don't assume it. nil means this install has no shared folder.
+// The folder the app and widgets both see (an App Group). The group's name can differ from the one in the
+// entitlements file, so read it out of the signing profile and don't assume it. nil means this install has no shared folder.
 enum SharedStore {
     static let folder: URL? = {
         for group in groups() {
