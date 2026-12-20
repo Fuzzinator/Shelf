@@ -466,8 +466,8 @@ struct BookView: View {
             }
     }
 
-    // One quiet row under Resume: things you do to the book. Text tools that need a saved spot or the
-    // book's text live in a single menu, which isn't drawn when none of them apply.
+    // One quiet row under Resume: things you do to the book. Book info and the tools that need a saved
+    // spot or the book's text live in a single Info menu, which isn't drawn when none of them apply.
     private var actionRow: some View {
         HStack(alignment: .top, spacing: 4) {
             downloadButton
@@ -517,12 +517,14 @@ struct BookView: View {
         let hasText = BookText.available(for: book.id)
         let recap = whereWasI && hasText && player.marks[book.id] != nil
         let bookmarks = player.bookmarks[book.id]?.count ?? 0
-        if recap || hasText || bookmarks > 0 {
+        let hasInfo = book.folder == nil
+        if recap || hasText || bookmarks > 0 || hasInfo {
             Menu {
+                if hasInfo { Button("Book info", systemImage: "info.circle") { sheet = "info" } }
                 if recap { Button("Where was I?", systemImage: "text.book.closed") { sheet = "recap" } }
                 if hasText { Button("Search in book", systemImage: "text.magnifyingglass") { sheet = "search" } }
                 if bookmarks > 0 { Button("Bookmarks (\(bookmarks))", systemImage: "bookmark") { sheet = "bookmarks" } }
-            } label: { Label("Book text", systemImage: "text.book.closed") }
+            } label: { Label("Info", systemImage: "info.circle") }
         }
     }
 
