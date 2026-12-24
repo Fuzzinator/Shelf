@@ -62,7 +62,7 @@ enum EbookError: LocalizedError {
         save()
     }
     func remove(_ id: String) {
-        if let url = url(for: id) { try? FileManager.default.removeItem(at: url) }
+        if let url = url(for: id) { try? FileManager.default.removeItem(at: url); PDFText.removeCaches(url) }
         if files.removeValue(forKey: id) != nil { save() }
     }
     func removeAll() { for id in Array(files.keys) { remove(id) } }

@@ -28,12 +28,13 @@ enum BookOpener {
         }
     }
 
-    // Not for PDF, which has its own reader.
+    // A PDF becomes pages of its text. Its original pages are shown by the PDF view.
     static func open(_ url: URL) -> Epub? {
         let ext = url.pathExtension.lowercased()
         let name = url.deletingPathExtension().lastPathComponent
         switch ext {
         case "epub": return Epub(url: url)
+        case "pdf": return build(title: name, author: "", chapters: PDFText.chapters(url))
         case "txt", "text", "md", "markdown":
             guard let text = text(url) else { return nil }
             return fromText(text, title: name, join: true, markdown: ext.hasPrefix("m"))
@@ -60,7 +61,7 @@ enum BookOpener {
     // MARK: Building pages
 
     struct Chapter { var title: String?; var html: String }
-    private static func build(title: String, author: String, chapters: [Chapter]) -> Epub? {
+    static func build(title: String, author: String, chapters: [Chapter]) -> Epub? {
         let chapters = chapters.filter { !$0.html.isEmpty }
         guard !chapters.isEmpty else { return nil }
         let files = VirtualFiles()

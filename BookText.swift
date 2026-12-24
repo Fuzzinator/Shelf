@@ -58,19 +58,24 @@ enum BookClock {
 
 @MainActor final class BookText {
     static let shared = BookText()
+    private static var readablePDFs: [URL: Bool] = [:]
     private var cache: [String: (key: String, index: BookTextIndex)] = [:]
     private var building: [String: Task<BookTextIndex?, Never>] = [:]
 
-    // Whether there's text to work from, without opening it. A PDF isn't read this way.
+    // Whether there's text to work from, without opening all of it.
     static func available(for id: String) -> Bool {
-        if let url = EbookLibrary.shared.url(for: id), url.pathExtension.lowercased() != "pdf" { return true }
+        if let url = EbookLibrary.shared.url(for: id) {
+            if url.pathExtension.lowercased() != "pdf" { return true }
+            if readablePDFs[url] == nil || readablePDFs[url] == false { readablePDFs[url] = PDFText.hasText(url) }
+            if readablePDFs[url] == true { return true }
+        }
         return LiveText.hasSaved(id)
     }
 
     // The book's sentences with their times. `tracks` are the book's files, which an ebook needs to place its text in the audio.
     func index(for book: Item, tracks: [Item]) async -> BookTextIndex? {
         let duration = BookClock.duration(tracks)
-        if let url = EbookLibrary.shared.url(for: book.id), url.pathExtension.lowercased() != "pdf" {
+        if let url = EbookLibrary.shared.url(for: book.id), url.pathExtension.lowercased() != "pdf" || PDFText.hasText(url) {
             let transcript = url.pathExtension.lowercased() == "shelftranscript"
             let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate?.timeIntervalSince1970 ?? 0
             let marks = Prefs.d.data(forKey: Scope.key("readAlongAnchors"))?.count ?? 0
@@ -114,7 +119,9 @@ enum BookClock {
     }
 
     private func loadEbook(_ url: URL, book: Item, tracks: [Item]) async -> BookTextIndex? {
-        guard !tracks.isEmpty, let epub = BookOpener.open(url) else { return nil }
+        guard !tracks.isEmpty else { return nil }
+        let opened = await Task.detached(priority: .userInitiated) { BookOpener.open(url) }.value
+        guard let epub = opened else { return nil }
         let pages = await Task.detached(priority: .userInitiated) { Self.extract(epub) }.value
         let along = ReadAlong(source: .epub(epub), bookID: book.id)
         await along.prepare()

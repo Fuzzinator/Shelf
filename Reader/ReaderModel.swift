@@ -78,6 +78,12 @@ struct HeardAlignment: Sendable {
     private let index: [String: [Int]]      // every run of three words in the book, and where it is
     private var anchors: [(w: Int, t: Double)] = []
     var isEmpty: Bool { anchors.isEmpty }
+    // Places you've pointed out yourself. They win over anything matched automatically.
+    var pins: [(w: Int, t: Double)] = []
+
+    static func conflicts(_ a: (w: Int, t: Double), _ pin: (w: Int, t: Double)) -> Bool {
+        abs(a.w - pin.w) <= 40 || (a.w < pin.w && a.t >= pin.t) || (a.w > pin.w && a.t <= pin.t)
+    }
 
     static func tokens(_ text: String) -> [String] {
         text.lowercased().split(whereSeparator: { $0.isWhitespace || "-–—…".contains($0) }).compactMap {
@@ -98,6 +104,11 @@ struct HeardAlignment: Sendable {
         var said: [(word: String, t: Double)] = []
         for w in heard { for part in Self.tokens(w.w) { said.append((part, w.s)) } }
         anchors = []
+        let mine = pins
+        defer {
+            anchors.removeAll { a in mine.contains { Self.conflicts(a, $0) } }
+            anchors = (anchors + mine).sorted { $0.w < $1.w }
+        }
         guard said.count >= 3 else { return }
         var hits: [(h: Int, w: Int)] = []
         for h in 0..<(said.count - 2) {
@@ -217,5 +228,63 @@ enum ReaderDocument {
             chapters.append(ReaderChapter(title: title, page: page.page, paragraphs: paragraphs))
         }
         return chapters
+    }
+}
+
+// Finding highlighted text in the audio.
+extension HeardAlignment {
+    // When the word at `focus` in `phrase` is said, going by the heard words. Needs most of the phrase, in order.
+    // With more than one good place, the one nearest `now` wins.
+    static func find(_ phrase: [String], focus: Int, in heard: [TWord], near now: Double) -> Double? {
+        var said: [(word: String, t: Double)] = []
+        for w in heard { for part in tokens(w.w) { said.append((part, w.s)) } }
+        let n = phrase.count
+        guard n >= 5, said.count >= 5 else { return nil }
+        let wanted = Set(phrase), need = max(5, Int(Double(n) * 0.6))
+        var best: (score: Int, distance: Double, t: Double)?
+        for start in 0..<said.count {
+            let window = said[start..<min(start + n + 4, said.count)]
+            guard wanted.contains(said[start].word), window.filter({ wanted.contains($0.word) }).count >= need else { continue }
+            // The longest run of words the two share in the same order.
+            let w = Array(window), m = w.count
+            var table = [[Int]](repeating: [Int](repeating: 0, count: m + 1), count: n + 1)
+            for i in stride(from: n - 1, through: 0, by: -1) {
+                for j in stride(from: m - 1, through: 0, by: -1) {
+                    table[i][j] = phrase[i] == w[j].word ? table[i + 1][j + 1] + 1 : max(table[i + 1][j], table[i][j + 1])
+                }
+            }
+            let score = table[0][0]
+            guard score >= need else { continue }
+            var i = 0, j = 0
+            var nearest: (gap: Int, t: Double)?
+            while i < n, j < m {
+                if phrase[i] == w[j].word {
+                    let gap = abs(i - focus)
+                    if nearest == nil || gap < nearest!.gap { nearest = (gap, w[j].t + Double(focus - i) / 2.7) }
+                    i += 1; j += 1
+                } else if table[i + 1][j] >= table[i][j + 1] { i += 1 } else { j += 1 }
+            }
+            guard let t = nearest?.t else { continue }
+            let distance = abs(t - now)
+            if best == nil || score > best!.score || (score == best!.score && distance < best!.distance) { best = (score, distance, t) }
+        }
+        return best?.t
+    }
+
+    // Listens to the stretch around a point in the book, for when it hasn't been written out already.
+    @MainActor static func listenAround(_ seconds: Double, player: Player, locale: Locale) async -> [TWord] {
+        guard let spot = player.trackTime(atBookSeconds: seconds), let source = player.clipSource(spot.index) else { return [] }
+        let fileLength = Double(player.tracks[spot.index].duration ?? 0) / 1000
+        let from = max(spot.time - 40, 0), length = min(55, fileLength - from)
+        guard length > 5, let clip = await Hearing.clip(source, from: from, length: length) else { return [] }
+        defer { try? FileManager.default.removeItem(at: clip) }
+        var utterances: [Utterance] = []
+        if await ModernSpeech.available(for: locale) {
+            utterances = (try? await ModernSpeech.transcribe(clip, locale: locale)) ?? []
+        } else if await Hearing.authorized(), let u = await Hearing.utterance(clip, locale: locale, length: length) {
+            utterances = [u]
+        }
+        let offset = seconds - spot.time + from
+        return utterances.flatMap { Transcription.words(from: $0, offset: offset) }
     }
 }

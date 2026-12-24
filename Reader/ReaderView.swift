@@ -1,11 +1,12 @@
 import SwiftUI
 
 // The one reader for live text, generated text and ebooks. With no file, it shows text written as you listen.
-// While the audiobook plays, it follows along.
+// While the audiobook plays, it follows along. Highlight words to mark where the audio is, or to bookmark them.
 struct TextReaderView: View {
     let book: Item
     let url: URL?
     var language: Locale? = nil
+    var originalPages: (() -> Void)? = nil   // for a PDF
     @Environment(Player.self) private var player
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
@@ -34,6 +35,9 @@ struct TextReaderView: View {
     @State private var visible: Set<Int> = []
     @State private var panel: String?
     @State private var confirmClear = false
+    @State private var notice: String?      // what came of the last thing chosen from the text menu
+    @State private var finding = false
+    @State private var hasPins = false
     private let live = LiveText.shared
     private let tick = Timer.publish(every: 0.1, on: .main, in: .common).autoconnect()
     private let slowTick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
@@ -53,7 +57,6 @@ struct TextReaderView: View {
                     LazyVStack(alignment: .leading, spacing: 16) { page }
                         .font(.system(size: size, design: design))
                         .foregroundStyle(look.foreground)
-                        .tint(look.foreground)   // sentences are links, and shouldn't look like them
                         .padding(.horizontal, 22).padding(.vertical, 24)
                         .frame(maxWidth: 700).frame(maxWidth: .infinity)
                 }
@@ -62,16 +65,15 @@ struct TextReaderView: View {
                 .onChange(of: scrollRequest) { scroll(proxy) }
                 .onAppear { scroll(proxy) }
             }
-            .environment(\.openURL, OpenURLAction { url in
-                if let id = Int(url.lastPathComponent) { play(sentence: id) }
-                return .handled
-            })
             .background(look.background.ignoresSafeArea())
             .navigationTitle(shown.map(\.title).flatMap { $0.isEmpty ? nil : $0 } ?? book.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("Done") { savePosition(); dismiss() } }
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    if let originalPages {
+                        Button { originalPages() } label: { Image(systemName: "doc.richtext") }.accessibilityLabel("Original pages")
+                    }
                     if kind != .live {
                         Button { panel = "toc" } label: { Image(systemName: "list.bullet") }.accessibilityLabel("Contents")
                     }
@@ -103,7 +105,18 @@ struct TextReaderView: View {
             if chapter > 0 { Button("Previous chapter") { turn(to: chapter - 1) }.buttonStyle(.bordered).frame(maxWidth: .infinity) }
             if kind == .transcript && !shown.title.isEmpty { Text(shown.title).font(.system(size: size * 1.3, weight: .bold, design: design)) }
             ForEach(shown.paragraphs) { p in
-                Text(attributed(p)).id(p.id)
+                SelectableParagraph(paragraph: p,
+                                    current: p.sentences.contains { $0.id == current } ? current : nil,
+                                    size: size, serif: font != "sans", color: look.foreground, highlight: look.highlight,
+                                    hereTitle: needsMatching ? "Audiobook is here" : "Play from here",
+                                    tap: { play(sentence: $0.id) },
+                                    here: { sentence, into, text in
+                                        if needsMatching { Task { await audioIsHere(sentence, into: into, selected: text) } }
+                                        else { play(sentence: sentence.id) }
+                                    },
+                                    bookmark: { sentence, into, text in addBookmark(sentence, into: into, quote: text) },
+                                    selecting: { following = false })
+                    .id(p.id)
                     .onAppear { visible.insert(p.id) }
                     .onDisappear { visible.remove(p.id) }
             }
@@ -111,16 +124,6 @@ struct TextReaderView: View {
         } else {
             Text(listening ? "Listening ahead. The text turns up in a moment." : "Start the audiobook, and the text is written out just ahead of where you are.")
                 .foregroundStyle(look.foreground.opacity(0.6)).padding(.top, 40)
-        }
-    }
-
-    private func attributed(_ p: ReaderParagraph) -> AttributedString {
-        p.sentences.reduce(into: AttributedString()) { out, s in
-            var piece = AttributedString(s.text)
-            piece.link = URL(string: "shelf://sentence/\(s.id)")
-            if s.id == current { piece.backgroundColor = look.highlight }
-            out += piece
-            out += AttributedString(" ")
         }
     }
 
@@ -141,14 +144,18 @@ struct TextReaderView: View {
                 .sorted { $0.start < $1.start }
         } else if let url {
             kind = .ebook
-            guard let epub = BookOpener.open(url) else { failed = true; return }
+            let opened = await Task.detached(priority: .userInitiated) { BookOpener.open(url) }.value
+            guard let epub = opened else { failed = true; return }
             let along = ReadAlong(source: .epub(epub), bookID: book.id)
             await along.prepare()
             self.epub = epub; self.along = along
             chapters = await ReaderDocument.ebook(epub, along: along)
             guard !chapters.isEmpty else { failed = true; return }
             let words = chapters.flatMap { $0.paragraphs.flatMap(\.sentences) }.flatMap { HeardAlignment.tokens($0.text) }
-            alignment = await Task.detached(priority: .userInitiated) { HeardAlignment(book: words) }.value
+            var built = await Task.detached(priority: .userInitiated) { HeardAlignment(book: words) }.value
+            built.pins = savedPins()
+            hasPins = !built.pins.isEmpty
+            alignment = built
             live.open(book)
         } else {
             kind = .live
@@ -266,6 +273,76 @@ struct TextReaderView: View {
         following = true
     }
 
+    // MARK: Highlighted text
+
+    // Only an ebook without its own timing has anything to correct. The other text is timed from the audio already.
+    private var needsMatching: Bool { kind == .ebook && along?.exact != true }
+
+    private func say(_ text: String) {
+        notice = text
+        Task { try? await Task.sleep(for: .seconds(6)); if notice == text { notice = nil } }
+    }
+
+    // Looks for the highlighted words in the audio near where you are, and lines the text up with what it finds.
+    private func audioIsHere(_ sentence: ReaderSentence, into: Int, selected: String) async {
+        guard listening, let now = player.bookSeconds else { say("Start the audiobook first."); return }
+        guard !finding else { return }
+        finding = true; defer { finding = false }
+        notice = "Listening for those words…"
+        let words = allSentences.flatMap { HeardAlignment.tokens($0.text) }
+        let word = min(sentence.word + into, max(words.count - 1, 0))
+        // A word or two could be anywhere, so the words on either side are matched too.
+        let low = max(word - 10, 0), high = min(word + max(HeardAlignment.tokens(selected).count, 1) + 10, words.count)
+        guard low < high else { return }
+        let phrase = Array(words[low..<high]), focus = word - low
+        let known = live.words.filter { abs($0.s - now) < 600 }
+        var found = await Task.detached { HeardAlignment.find(phrase, focus: focus, in: known, near: now) }.value
+        if found == nil {
+            let fresh = await HeardAlignment.listenAround(now, player: player, locale: locale)
+            found = await Task.detached { HeardAlignment.find(phrase, focus: focus, in: fresh, near: now) }.value
+        }
+        guard listening else { return }
+        // Not recognized: take your word for it that this is being said now.
+        let pin = (w: word, t: max(found ?? now, 0))
+        var pins = savedPins().filter { !HeardAlignment.conflicts($0, pin) }
+        pins.append(pin)
+        savePins(pins)
+        alignment?.pins = pins
+        if let along { along.mark(seconds: pin.t, word: sentence.place) }
+        heardCount = -1; current = nil; following = true; target = nil
+        say(found != nil ? "Matched. The text is lined up." : "Couldn’t hear those words, so they’re marked as being said now.")
+    }
+
+    private func savedPins() -> [(w: Int, t: Double)] {
+        let all = Prefs.d.dictionary(forKey: Scope.key("readerPins")) as? [String: [[Double]]] ?? [:]
+        return (all[book.id] ?? []).filter { $0.count == 2 }.map { (w: Int($0[0]), t: $0[1]) }
+    }
+    private func savePins(_ pins: [(w: Int, t: Double)]) {
+        var all = Prefs.d.dictionary(forKey: Scope.key("readerPins")) as? [String: [[Double]]] ?? [:]
+        all[book.id] = pins.isEmpty ? nil : pins.map { [Double($0.w), $0.t] }
+        Prefs.d.set(all, forKey: Scope.key("readerPins"))
+        hasPins = !pins.isEmpty
+    }
+    private func forgetPins() {
+        savePins([])
+        alignment?.pins = []
+        along?.resetMarks()
+        heardCount = -1; current = nil
+    }
+
+    // Bookmarks the highlighted words at the moment they're said, with the words kept on the bookmark.
+    private func addBookmark(_ sentence: ReaderSentence, into: Int, quote: String) {
+        guard listening, let id = player.book?.id else { say("Start the audiobook first, so the bookmark has a time."); return }
+        let start = marks.first { $0.id == sentence.id }?.start ?? along.map { $0.seconds(atWord: sentence.place) }
+        guard let start, let spot = player.trackTime(atBookSeconds: start + Double(into) / 2.7),
+              player.tracks.indices.contains(spot.index) else { say("Couldn’t tell when that’s said."); return }
+        var pinned = PinnedSpot(track: spot.index, trackID: player.tracks[spot.index].ratingKey, seconds: spot.time)
+        pinned.quote = quote.trimmingCharacters(in: .whitespacesAndNewlines)
+        player.bookmarks[id, default: []].append(pinned)
+        player.persistBookData()
+        say("Bookmarked.")
+    }
+
     // MARK: Your place
 
     private func restorePosition() {
@@ -331,6 +408,9 @@ struct TextReaderView: View {
                 Section { HighlightDelayRow() } header: { Text("Highlight timing") } footer: {
                     Text("If the highlight runs ahead of the narrator, make it later. If it lags, make it earlier.")
                 }
+                if hasPins {
+                    Section { Button("Forget the spots I marked", role: .destructive) { forgetPins(); panel = nil } }
+                }
                 if kind == .live {
                     Section { Button("Clear the text", role: .destructive) { confirmClear = true } }
                 }
@@ -344,6 +424,7 @@ struct TextReaderView: View {
     }
 
     private var statusText: String? {
+        if let notice { return notice }
         guard listening, needsHearing else { return nil }
         if let status = live.status { return status }
         if kind == .ebook, loaded, current == nil {

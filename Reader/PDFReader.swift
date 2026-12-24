@@ -139,7 +139,7 @@ struct PDFReaderView: View {
                 if let model {
                     VStack(spacing: 0) {
                         if noText {
-                            Text("This PDF is pictures of pages with no text, so it can’t follow the narration.")
+                            Text("These page pictures can’t be highlighted. Recognize the text to follow along in the text view.")
                                 .font(.footnote).foregroundStyle(.secondary).padding(.horizontal).padding(.top, 8)
                         }
                         ReadAlongBar(book: book, hasTap: model.tapped != nil,
@@ -187,7 +187,7 @@ struct PDFReaderView: View {
     private func start() async {
         guard let model = PDFModel(url: url) else { failed = true; return }
         self.model = model
-        let saved = (Prefs.d.dictionary(forKey: Scope.key("readerPosition")) as? [String: [Double]])?[book.id]
+        let saved = (Prefs.d.dictionary(forKey: Scope.key("pdfPagePosition")) as? [String: [Double]])?[book.id]
         if let page = saved?.first { model.go(toPage: Int(page)) }
         guard let source = ReadAlongSource.pdf(url: url, outline: model.outline) else { return }
         let along = ReadAlong(source: source, bookID: book.id)
@@ -198,9 +198,9 @@ struct PDFReaderView: View {
     }
     private func save() {
         guard let model, let page = model.view.currentPage else { return }
-        var all = Prefs.d.dictionary(forKey: Scope.key("readerPosition")) as? [String: [Double]] ?? [:]
+        var all = Prefs.d.dictionary(forKey: Scope.key("pdfPagePosition")) as? [String: [Double]] ?? [:]
         all[book.id] = [Double(model.document.index(for: page)), 0]
-        Prefs.d.set(all, forKey: Scope.key("readerPosition"))
+        Prefs.d.set(all, forKey: Scope.key("pdfPagePosition"))
     }
 
     private func followAudio() {
@@ -232,6 +232,6 @@ struct ReaderView: View {
     let book: Item
     let url: URL
     var body: some View {
-        if url.pathExtension.lowercased() == "pdf" { PDFReaderView(book: book, url: url) } else { TextReaderView(book: book, url: url) }
+        if url.pathExtension.lowercased() == "pdf" { PDFBookView(book: book, url: url) } else { TextReaderView(book: book, url: url) }
     }
 }
