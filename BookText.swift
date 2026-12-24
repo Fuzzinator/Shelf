@@ -75,7 +75,7 @@ enum BookClock {
             let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate?.timeIntervalSince1970 ?? 0
             let marks = Prefs.d.data(forKey: Scope.key("readAlongAnchors"))?.count ?? 0
             let leads = (Prefs.d.dictionary(forKey: Scope.key("readAlongLead")) ?? [:]).count
-            let key = "\(url.lastPathComponent)-\(modified)-\(Int(duration))-\(marks)-\(leads)"
+            let key = "\(url.lastPathComponent)-\(modified)-\(Int(duration))-\(marks)-\(leads)-\(LiveText.savedWords(book.id).count)"
             if let c = cache[book.id], c.key == key { return c.index }
             if let running = building[book.id + key] { return await running.value }
             let task = Task { () -> BookTextIndex? in
@@ -121,6 +121,8 @@ enum BookClock {
         guard along.isReady else { return nil }
         along.rebuild(audio: Transcriber.chapterList(book: book, tracks: tracks), duration: BookClock.duration(tracks), tracks: BookClock.spans(tracks))
         var out: [TextSentence] = []
+        var spoken: [ReaderSentence] = []   // the same sentences, for lining up with what has been heard
+        var tokens: [String] = []
         var paragraph = 0
         let story = along.storyStart
         for page in pages where along.docWords.indices.contains(page.page) {
@@ -135,11 +137,24 @@ enum BookClock {
                     let word = along.docStart[page.page] + Double(run) * scale
                     run += s.words
                     if word < story { continue }   // the cover and other front matter aren't in the audio
+                    let said = HeardAlignment.tokens(s.text)
+                    spoken.append(ReaderSentence(id: out.count, text: s.text, word: tokens.count, words: said.count))
+                    tokens += said
                     out.append(TextSentence(id: out.count, text: s.text, key: s.key, start: along.seconds(atWord: word), paragraph: paragraph))
                 }
             }
         }
         guard !out.isEmpty else { return nil }
+        // Where the audio has been heard, real times replace the estimates.
+        let heard = LiveText.savedWords(book.id)
+        if !along.exact, !heard.isEmpty {
+            var alignment = HeardAlignment(book: tokens)
+            alignment.listen(heard)
+            for mark in alignment.marks(spoken) {
+                let s = out[mark.id]
+                out[mark.id] = TextSentence(id: s.id, text: s.text, key: s.key, start: mark.start, paragraph: s.paragraph)
+            }
+        }
         return BookTextIndex(sentences: out, exact: along.exact, partial: false)
     }
 

@@ -1,84 +1,44 @@
 import SwiftUI
-import WebKit
 
-// Serves the book's files to the web view at epub://book/<path>.
-final class EpubSchemeHandler: NSObject, WKURLSchemeHandler {
-    let epub: Epub
-    init(_ epub: Epub) { self.epub = epub }
-    static func url(_ path: String, fragment: String? = nil) -> URL {
-        var c = URLComponents()
-        c.scheme = "epub"; c.host = "book"; c.path = "/" + path; c.fragment = fragment
-        return c.url!
-    }
-    func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
-        guard let url = task.request.url else { return task.didFailWithError(URLError(.badURL)) }
-        let path = String(url.path.removingPercentEncoding?.dropFirst() ?? "")
-        guard let data = epub.data(for: path) else { return task.didFailWithError(URLError(.fileDoesNotExist)) }
-        let response = URLResponse(url: url, mimeType: Self.mime(path), expectedContentLength: data.count, textEncodingName: "utf-8")
-        task.didReceive(response); task.didReceive(data); task.didFinish()
-    }
-    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {}
-    private static func mime(_ path: String) -> String {
-        switch (path as NSString).pathExtension.lowercased() {
-        case "xhtml", "xml": return "application/xhtml+xml"
-        case "html", "htm": return "text/html"
-        case "css": return "text/css"
-        case "jpg", "jpeg": return "image/jpeg"
-        case "png": return "image/png"
-        case "gif": return "image/gif"
-        case "svg": return "image/svg+xml"
-        case "webp": return "image/webp"
-        case "ttf": return "font/ttf"
-        case "otf": return "font/otf"
-        case "woff": return "font/woff"
-        case "woff2": return "font/woff2"
-        case "js": return "text/javascript"
-        default: return "application/octet-stream"
-        }
-    }
+// What the reader shows, and how its sentences are timed. Every kind of book (live text, generated text, EPUB and
+// the other documents) becomes this one shape, so there is only one way of drawing and highlighting it.
+
+struct ReaderSentence: Identifiable, Sendable {
+    let id: Int                  // position in the whole book
+    let text: String
+    var start: Double? = nil     // seconds into the audiobook, when known
+    var end: Double? = nil
+    var word = 0                 // where its first word falls among all the book's words
+    var words = 0
+    var place = 0.0              // the same, as ReadAlong counts them, for estimates
+}
+struct ReaderParagraph: Identifiable, Sendable { let id: Int; var sentences: [ReaderSentence] }
+struct ReaderChapter: Sendable {
+    var title: String
+    var page: Int                // the EPUB page it came from
+    var paragraphs: [ReaderParagraph]
 }
 
-// A web view keeps its handlers alive, so this keeps the model from being held by it.
-private final class WeakHandler: NSObject, WKScriptMessageHandler {
-    weak var target: ReaderModel?
-    init(_ target: ReaderModel) { self.target = target }
-    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard let body = message.body as? [String: Any] else { return }
-        MainActor.assumeIsolated { target?.receive(body) }
-    }
-}
-
-struct ReaderLook: Equatable {
-    var size = 20.0
+struct ReaderLook {
     var theme = "system"       // system, light, sepia, dark
-    var font = "publisher"     // publisher, serif, sans
     var dark = false           // what "system" turns out to be
-    var json: String {
-        let colors: (bg: String, fg: String, hl: String)
-        switch theme == "system" ? (dark ? "dark" : "light") : theme {
-        case "dark": colors = ("#1C1C1E", "#E5E5EA", "rgba(255,214,10,0.28)")
-        case "sepia": colors = ("#F4ECD8", "#5B4636", "rgba(255,170,0,0.30)")
-        default: colors = ("#FFFFFF", "#1C1C1E", "rgba(255,214,10,0.40)")
-        }
-        let family = font == "serif" ? "ui-serif, Georgia, serif" : font == "sans" ? "-apple-system, sans-serif" : ""
-        return "{\"size\":\(size),\"bg\":\"\(colors.bg)\",\"fg\":\"\(colors.fg)\",\"hl\":\"\(colors.hl)\",\"family\":\"\(family)\"}"
-    }
+    private var name: String { theme == "system" ? (dark ? "dark" : "light") : theme }
     var highlight: Color {
-        switch theme == "system" ? (dark ? "dark" : "light") : theme {
+        switch name {
         case "dark": return Color.yellow.opacity(0.28)
         case "sepia": return Color.orange.opacity(0.3)
         default: return Color.yellow.opacity(0.4)
         }
     }
     var foreground: Color {
-        switch theme == "system" ? (dark ? "dark" : "light") : theme {
+        switch name {
         case "dark": return Color(red: 0.9, green: 0.9, blue: 0.92)
         case "sepia": return Color(red: 0.357, green: 0.275, blue: 0.212)
         default: return Color(red: 0.11, green: 0.11, blue: 0.12)
         }
     }
     var background: Color {
-        switch theme == "system" ? (dark ? "dark" : "light") : theme {
+        switch name {
         case "dark": return Color(red: 0.11, green: 0.11, blue: 0.12)
         case "sepia": return Color(red: 0.957, green: 0.925, blue: 0.847)
         default: return .white
@@ -86,218 +46,176 @@ struct ReaderLook: Equatable {
     }
 }
 
-@MainActor @Observable final class ReaderModel: NSObject, WKNavigationDelegate, UIScrollViewDelegate {
-    let epub: Epub
-    let webView: WKWebView
-    var spine = 0
-    var look = ReaderLook()
-    var following = true                       // the page keeps up with the audio
-    var tapped: Double?                        // where in the page the last tap landed, as a fraction
-    private(set) var frac = 0.0                // how far down the page it is
-    private(set) var loading = false
-    @ObservationIgnored private var pendingFraction: Double?
-    @ObservationIgnored private var pendingFragment: String?
+// How much later (positive) or earlier (negative) than the narration the highlight moves, in seconds.
+enum HighlightTiming {
+    static let key = "highlightOffset"
+    // What the listen-along reader did before this was a setting in seconds.
+    static var standard: Double { -((UserDefaults.standard.object(forKey: "liveLead") as? Double) ?? 0.35) }
+    static func label(_ v: Double) -> String {
+        abs(v) < 0.005 ? "On the word" : String(format: "%.2f s %@", abs(v), v > 0 ? "later" : "earlier")
+    }
+}
 
-    init(_ epub: Epub) {
-        self.epub = epub
-        let config = WKWebViewConfiguration()
-        config.setURLSchemeHandler(EpubSchemeHandler(epub), forURLScheme: "epub")
-        webView = WKWebView(frame: .zero, configuration: config)
-        super.init()
-        let controller = webView.configuration.userContentController
-        controller.addUserScript(WKUserScript(source: Self.script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
-        controller.add(WeakHandler(self), name: "shelf")
-        webView.navigationDelegate = self
-        webView.isOpaque = false
-        webView.scrollView.delegate = self
-        webView.scrollView.contentInsetAdjustmentBehavior = .never
+// The sentence being said at a point of the audio, among sentences listed in the order they're said.
+enum SentenceClock {
+    struct Mark: Sendable { let id: Int; let start, end: Double }
+    static func current(at t: Double, in marks: [Mark]) -> Int? {
+        var low = 0, high = marks.count - 1, best = -1
+        while low <= high {
+            let mid = (low + high) / 2
+            if marks[mid].start <= t { best = mid; low = mid + 1 } else { high = mid - 1 }
+        }
+        guard best >= 0, t <= marks[best].end + 3 else { return nil }
+        // Once the last word is said, go to the next sentence without waiting for its first word.
+        if best + 1 < marks.count, t >= marks[best].end, marks[best + 1].start - t < 1.15 { return marks[best + 1].id }
+        return marks[best].id
+    }
+}
+
+// Lines up the words of an ebook with words heard in the audio, which carry real times. This is what gives an
+// ebook the same accuracy as live text: nothing is worked out from how long the book is.
+struct HeardAlignment: Sendable {
+    private let index: [String: [Int]]      // every run of three words in the book, and where it is
+    private var anchors: [(w: Int, t: Double)] = []
+    var isEmpty: Bool { anchors.isEmpty }
+
+    static func tokens(_ text: String) -> [String] {
+        text.lowercased().split(whereSeparator: { $0.isWhitespace || "-–—…".contains($0) }).compactMap {
+            let word = $0.filter { $0.isLetter || $0.isNumber }
+            return word.isEmpty ? nil : word
+        }
     }
 
-    // MARK: Going places
-
-    func open(_ index: Int, fraction: Double? = nil, fragment: String? = nil) {
-        guard epub.spine.indices.contains(index) else { return }
-        spine = index; tapped = nil; loading = true
-        pendingFraction = fraction; pendingFragment = fragment
-        webView.load(URLRequest(url: EpubSchemeHandler.url(epub.spine[index])))
+    init(book: [String]) {
+        var index: [String: [Int]] = [:]
+        if book.count >= 3 {
+            for i in 0..<(book.count - 2) { index[book[i] + " " + book[i + 1] + " " + book[i + 2], default: []].append(i) }
+        }
+        self.index = index
     }
-    func open(_ entry: TocEntry) {
-        if let i = epub.index(of: entry.path) { open(i, fragment: entry.fragment) }
-    }
-    func next() { open(spine + 1) }
-    func previous() { open(spine - 1) }
 
-    // MARK: The page
-
-    func restyle() { run("window.__shelf && __shelf.apply(\(look.json))") }
-    func highlight(_ fraction: Double, scroll: Bool) { guard fraction.isFinite else { return }; run("window.__shelf && __shelf.highlight(\(fraction), \(scroll && following))") }
-    func highlightSentence(_ id: String, scroll: Bool) { run("window.__shelf && __shelf.highlightEl(\(Self.quoted(id)), \(scroll && following))") }
-    func clearHighlight() { run("window.__shelf && __shelf.clear()") }
-    private func run(_ js: String) { webView.evaluateJavaScript(js, completionHandler: nil) }
-
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        loading = false
-        run("__shelf.apply(\(look.json)); __shelf.build(\(epub.spine.indices.contains(spine + 1)), \(spine > 0));")
-        if let f = pendingFragment { run("__shelf.toFragment(\(Self.quoted(f)))") }
-        else if let f = pendingFraction, f.isFinite { run("__shelf.toFraction(\(f))") }
-        pendingFragment = nil; pendingFraction = nil
-    }
-    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        guard let url = action.request.url else { return decisionHandler(.cancel) }
-        if url.scheme == "epub" {
-            // A link inside the book. Moving to another page is a fresh load.
-            let path = String(url.path.removingPercentEncoding?.dropFirst() ?? "")
-            if action.navigationType == .linkActivated, let i = epub.index(of: path), i != spine {
-                decisionHandler(.cancel); open(i, fragment: url.fragment); return
+    mutating func listen(_ heard: [TWord]) {
+        var said: [(word: String, t: Double)] = []
+        for w in heard { for part in Self.tokens(w.w) { said.append((part, w.s)) } }
+        anchors = []
+        guard said.count >= 3 else { return }
+        var hits: [(h: Int, w: Int)] = []
+        for h in 0..<(said.count - 2) {
+            // A phrase that turns up all over the book says nothing.
+            guard let places = index[said[h].word + " " + said[h + 1].word + " " + said[h + 2].word], places.count <= 4 else { continue }
+            for p in places { hits.append((h, p)) }
+        }
+        // A match counts only when its neighbours agree on where in the book this is.
+        var good: [(w: Int, t: Double)] = []
+        for (i, hit) in hits.enumerated() {
+            var agree = 0
+            for step in [-1, 1] {
+                var j = i + step
+                while j >= 0, j < hits.count, abs(hits[j].h - hit.h) <= 25 {
+                    if hits[j].h != hit.h, abs((hits[j].w - hits[j].h) - (hit.w - hit.h)) <= 6 { agree += 1 }
+                    j += step
+                }
             }
-            return decisionHandler(.allow)
+            if agree >= 2 { good.append((hit.w, said[hit.h].t)) }
         }
-        if action.navigationType == .linkActivated { UIApplication.shared.open(url) }
-        decisionHandler(url.scheme == "about" ? .allow : .cancel)
-    }
-    private static func quoted(_ s: String) -> String {
-        (try? JSONSerialization.data(withJSONObject: [s])).flatMap { String(data: $0, encoding: .utf8) }.map { String($0.dropFirst().dropLast()) } ?? "\"\""
+        good.sort { ($0.w, $0.t) < ($1.w, $1.t) }
+        anchors = Self.rising(good)
     }
 
-    // Messages from the page.
-    func receive(_ message: [String: Any]) {
-        switch message["type"] as? String {
-        case "scrolled": frac = message["frac"] as? Double ?? frac
-        case "tap": tapped = message["frac"] as? Double
-        case "user": if following { following = false }
-        case "next": next()
-        case "previous": previous()
-        default: break
+    // The longest run in which later words are also said later. Anything out of step is a false match.
+    private static func rising(_ list: [(w: Int, t: Double)]) -> [(w: Int, t: Double)] {
+        var tails: [Int] = [], before = [Int](repeating: -1, count: list.count)
+        for i in list.indices {
+            var low = 0, high = tails.count
+            while low < high {
+                let mid = (low + high) / 2
+                if list[tails[mid]].t <= list[i].t { low = mid + 1 } else { high = mid }
+            }
+            if low > 0 { before[i] = tails[low - 1] }
+            if low == tails.count { tails.append(i) } else { tails[low] = i }
         }
+        var out: [(w: Int, t: Double)] = []
+        var k = tails.last ?? -1
+        while k >= 0 {
+            if out.last?.w != list[k].w { out.append(list[k]) }
+            k = before[k]
+        }
+        return out.reversed()
     }
 
-    // The page's own scripts: theme, finding the text, and highlighting a sentence.
-    private static let script = """
-    (function () {
-      if (window.__shelf) return;
-      var S = window.__shelf = { blocks: [], cum: [], total: 0, style: null };
-      var post = function (o) { try { window.webkit.messageHandlers.shelf.postMessage(o); } catch (e) {} };
-      if (document.documentElement) document.documentElement.style.visibility = 'hidden';
-      setTimeout(function () { if (document.documentElement) document.documentElement.style.visibility = 'visible'; }, 1500);
-      S.apply = function (o) {
-        if (!S.style) { S.style = document.createElement('style'); (document.head || document.documentElement).appendChild(S.style); }
-        var f = o.family ? 'font-family:' + o.family + ' !important;' : '';
-        S.style.textContent =
-          'html{-webkit-text-size-adjust:none;background:' + o.bg + ' !important}' +
-          'body{background:' + o.bg + ' !important;color:' + o.fg + ' !important;font-size:' + o.size + 'px !important;line-height:1.55 !important;' +
-          'margin:0 auto !important;padding:24px 22px 120px !important;max-width:44em !important;box-sizing:border-box;' + f + '}' +
-          'body *{color:inherit !important;background-color:transparent !important;' + (o.family ? 'font-family:inherit !important;' : '') + '}' +
-          'a{text-decoration:underline}' +
-          'img,svg,video{max-width:100% !important;height:auto !important}' +
-          '::highlight(shelf){background-color:' + o.hl + ';color:inherit}' +
-          '.shelf-hl{background-color:' + o.hl + ' !important}' +
-          '.shelf-nav{display:block;text-align:center;padding:18px;margin:24px 0;font:600 17px -apple-system,sans-serif !important;opacity:.7;border-radius:12px;border:1px solid currentColor}';
-        document.documentElement.style.visibility = 'visible';
-      };
-      S.build = function (hasNext, hasPrev) {
-        var sel = 'p,h1,h2,h3,h4,h5,h6,li,blockquote,dt,dd,figcaption,pre,td,th,div';
-        var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
-        var map = new Map(), order = [], n;
-        while ((n = walker.nextNode())) {
-          if (!/\\S/.test(n.nodeValue)) continue;
-          var p = n.parentElement && n.parentElement.closest(sel); if (!p) p = document.body;
-          var b = map.get(p); if (!b) { b = { el: p, nodes: [], len: 0 }; map.set(p, b); order.push(b); }
-          b.nodes.push(n); b.len += n.nodeValue.length;
+    // When a word of the book is said, if that stretch has been heard.
+    func time(ofWord w: Int) -> Double? {
+        var low = 0, high = anchors.count - 1, i = -1
+        while low <= high {
+            let mid = (low + high) / 2
+            if anchors[mid].w <= w { i = mid; low = mid + 1 } else { high = mid - 1 }
         }
-        S.blocks = order; S.map = map; S.cum = []; var acc = 0;
-        order.forEach(function (b) { S.cum.push(acc); acc += b.len; });
-        S.total = acc;
-        function nav(text, type, first) {
-          var d = document.createElement('a'); d.className = 'shelf-nav'; d.textContent = text; d.href = 'javascript:void(0)';
-          d.addEventListener('click', function (e) { e.preventDefault(); post({ type: type }); });
-          if (first && document.body.firstChild) document.body.insertBefore(d, document.body.firstChild); else document.body.appendChild(d);
+        let a = i >= 0 ? anchors[i] : nil, b = i + 1 < anchors.count ? anchors[i + 1] : nil
+        if let a, a.w == w { return a.t }
+        if let a, let b, b.w - a.w <= 80, b.t - a.t <= 40 { return a.t + (b.t - a.t) * Double(w - a.w) / Double(b.w - a.w) }
+        // Just past either end of what matched, carry on at speaking pace.
+        if let a, w - a.w <= 20 { return a.t + Double(w - a.w) / 2.7 }
+        if let b, b.w - w <= 20 { return b.t - Double(b.w - w) / 2.7 }
+        return nil
+    }
+
+    func marks(_ sentences: [ReaderSentence]) -> [SentenceClock.Mark] {
+        var out: [SentenceClock.Mark] = []
+        for s in sentences {
+            guard let start = time(ofWord: s.word), start >= (out.last?.start ?? 0) else { continue }
+            let end = time(ofWord: s.word + max(s.words - 1, 0)) ?? start + Double(s.words) / 2.7
+            out.append(.init(id: s.id, start: start, end: max(end, start) + 0.4))
         }
-        if (hasPrev) nav('Previous chapter', 'previous', true);
-        if (hasNext) nav('Next chapter', 'next', false);
-      };
-      S.at = function (frac) {
-        var t = frac * S.total, acc = 0;
-        for (var i = 0; i < S.blocks.length; i++) {
-          var b = S.blocks[i];
-          if (acc + b.len >= t || i === S.blocks.length - 1) return { i: i, off: Math.max(0, Math.min(b.len, t - acc)) };
-          acc += b.len;
+        return out
+    }
+}
+
+// The book's text, built from whichever source it has.
+enum ReaderDocument {
+    // Generated text already has a time for every sentence.
+    static func transcript(_ file: TranscriptFile) -> [ReaderChapter] {
+        var chapters: [ReaderChapter] = []
+        var n = 0, p = 0
+        for chapter in file.chapters where !chapter.sentences.isEmpty {
+            var groups: [[ReaderSentence]] = []
+            for s in chapter.sentences {
+                if s.newParagraph || groups.isEmpty { groups.append([]) }
+                groups[groups.count - 1].append(ReaderSentence(id: n, text: s.text, start: s.start, end: s.end))
+                n += 1
+            }
+            chapters.append(ReaderChapter(title: chapter.title, page: chapters.count,
+                                          paragraphs: groups.map { g in p += 1; return ReaderParagraph(id: p, sentences: g) }))
         }
-        return null;
-      };
-      S.clear = function () {
-        if (window.CSS && CSS.highlights) CSS.highlights.delete('shelf');
-        var old = document.querySelector('.shelf-hl'); if (old) old.classList.remove('shelf-hl');
-      };
-      S.highlight = function (frac, scroll) {
-        var p = S.at(frac); if (!p) return;
-        var b = S.blocks[p.i];
-        var text = b.nodes.map(function (n) { return n.nodeValue; }).join('');
-        var s = p.off, e = p.off;
-        while (s > 0 && !/[.!?\\u2026]/.test(text.charAt(s - 1))) s--;
-        while (s < text.length && /[\\s"'\\u201C\\u201D\\u2018\\u2019)]/.test(text.charAt(s))) s++;
-        while (e < text.length && !/[.!?\\u2026]/.test(text.charAt(e))) e++;
-        e = Math.min(text.length, e + 1);
-        while (e < text.length && /["'\\u201D\\u2019)]/.test(text.charAt(e))) e++;
-        function locate(off) {
-          var acc = 0;
-          for (var k = 0; k < b.nodes.length; k++) { var L = b.nodes[k].nodeValue.length; if (off <= acc + L) return [b.nodes[k], off - acc]; acc += L; }
-          var last = b.nodes[b.nodes.length - 1]; return [last, last.nodeValue.length];
+        return chapters
+    }
+
+    // Live text is one long chapter that grows.
+    static func live(_ list: [TranscriptFile.Sentence]) -> [ReaderChapter] {
+        transcript(TranscriptFile(title: "", author: "", chapters: [.init(title: "", sentences: list)]))
+    }
+
+    @MainActor static func ebook(_ epub: Epub, along: ReadAlong) async -> [ReaderChapter] {
+        let pages = await Task.detached(priority: .userInitiated) { BookText.extract(epub) }.value
+        var chapters: [ReaderChapter] = []
+        var n = 0, p = 0, word = 0
+        for page in pages where along.docWords.indices.contains(page.page) {
+            let counted = page.paragraphs.reduce(0) { $0 + $1.reduce(0) { $0 + $1.words } }
+            // ReadAlong counts a page's words a little differently, so scale one to the other.
+            let scale = Double(along.docWords[page.page]) / Double(max(counted, 1))
+            var run = 0
+            let paragraphs = page.paragraphs.map { raw -> ReaderParagraph in
+                p += 1
+                return ReaderParagraph(id: p, sentences: raw.map { s in
+                    let count = HeardAlignment.tokens(s.text).count
+                    let sentence = ReaderSentence(id: n, text: s.text, word: word, words: count,
+                                                  place: along.docStart[page.page] + Double(run) * scale)
+                    n += 1; word += count; run += s.words
+                    return sentence
+                })
+            }
+            let title = epub.toc.last { (epub.index(of: $0.path) ?? 0) <= page.page }?.title ?? ""
+            chapters.append(ReaderChapter(title: title, page: page.page, paragraphs: paragraphs))
         }
-        S.clear();
-        var a = locate(s), z = locate(e), r = document.createRange();
-        r.setStart(a[0], a[1]); r.setEnd(z[0], z[1]);
-        if (window.CSS && CSS.highlights && window.Highlight) CSS.highlights.set('shelf', new Highlight(r));
-        else b.el.classList.add('shelf-hl');
-        if (scroll) {
-          var rect = r.getBoundingClientRect(), h = window.innerHeight;
-          if (rect.top < h * 0.1 || rect.bottom > h * 0.7) window.scrollTo({ top: window.scrollY + rect.top - h * 0.3, behavior: 'smooth' });
-        }
-      };
-      S.highlightEl = function (id, scroll) {
-        var el = document.getElementById(id); if (!el) return false;
-        var r = document.createRange(); r.selectNodeContents(el);
-        S.clear();
-        if (window.CSS && CSS.highlights && window.Highlight) CSS.highlights.set('shelf', new Highlight(r));
-        else el.classList.add('shelf-hl');
-        if (scroll) {
-          var rect = r.getBoundingClientRect(), h = window.innerHeight;
-          if (rect.top < h * 0.1 || rect.bottom > h * 0.7) window.scrollTo({ top: window.scrollY + rect.top - h * 0.3, behavior: 'smooth' });
-        }
-        return true;
-      };
-      S.toFraction = function (frac) {
-        var p = S.at(frac); if (!p) return;
-        setTimeout(function () { var r = S.blocks[p.i].el.getBoundingClientRect(); window.scrollTo(0, Math.max(0, window.scrollY + r.top - 40)); }, 60);
-      };
-      S.toFragment = function (id) {
-        setTimeout(function () { var el = document.getElementById(id) || document.getElementsByName(id)[0]; if (el) el.scrollIntoView(); }, 60);
-      };
-      var timer = null;
-      window.addEventListener('scroll', function () {
-        if (timer) return;
-        timer = setTimeout(function () {
-          timer = null;
-          var lo = 0, hi = S.blocks.length - 1, found = 0;
-          while (lo <= hi) {
-            var mid = (lo + hi) >> 1;
-            if (S.blocks[mid].el.getBoundingClientRect().bottom > 40) { found = mid; hi = mid - 1; } else lo = mid + 1;
-          }
-          post({ type: 'scrolled', frac: S.total ? S.cum[found] / S.total : 0 });
-        }, 250);
-      });
-      window.addEventListener('touchmove', function () { post({ type: 'user' }); }, { passive: true });
-      document.addEventListener('click', function (e) {
-        if (e.target.closest && e.target.closest('a')) return;
-        var range = document.caretRangeFromPoint ? document.caretRangeFromPoint(e.clientX, e.clientY) : null;
-        if (!range) return;
-        var node = range.startContainer, index = -1, el = node.nodeType === 1 ? node : node.parentElement;
-        while (el && !S.map.has(el)) el = el.parentElement;
-        if (!el) return;
-        var b = S.map.get(el); index = S.blocks.indexOf(b);
-        var off = 0;
-        for (var k = 0; k < b.nodes.length; k++) { if (b.nodes[k] === node) { off += range.startOffset; break; } off += b.nodes[k].nodeValue.length; }
-        post({ type: 'tap', frac: S.total ? (S.cum[index] + off) / S.total : 0 });
-      });
-    })();
-    """
+        return chapters
+    }
 }

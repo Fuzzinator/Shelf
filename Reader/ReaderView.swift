@@ -1,155 +1,373 @@
 import SwiftUI
-import WebKit
 
-struct WebContainer: UIViewRepresentable {
-    let view: WKWebView
-    func makeUIView(context: Context) -> WKWebView { view }
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
-}
-
-// Reads the book's EPUB, and while the audiobook plays, follows along with it.
+// The one reader for live text, generated text and ebooks. With no file, it shows text written as you listen.
+// While the audiobook plays, it follows along.
 struct TextReaderView: View {
     let book: Item
-    let url: URL
+    let url: URL?
+    var language: Locale? = nil
     @Environment(Player.self) private var player
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     @AppStorage("readerSize") private var size = 20.0
     @AppStorage("readerTheme") private var theme = "system"
     @AppStorage("readerFont") private var font = "publisher"
-    @AppStorage("readAlongDelay") private var delay = 0.5   // seconds the highlight waits before moving on
-    @State private var model: ReaderModel?
-    @State private var along: ReadAlong?
-    @State private var failed = false
-    @State private var panel: String?
-    @State private var shown = ""          // what the page was last told to highlight
-    @State private var signature = ""      // what the chapter matching was last worked out from
-    @State private var sync = SpeechSync()
-    @State private var exact = false       // the book has its own sentence timings
-    private let tick = Timer.publish(every: 0.2, on: .main, in: .common).autoconnect()
+    @AppStorage(HighlightTiming.key) private var offset = HighlightTiming.standard
 
-    private var look: ReaderLook { ReaderLook(size: size, theme: theme, font: font, dark: scheme == .dark) }
+    private enum Kind { case live, transcript, ebook }
+    @State private var chapters: [ReaderChapter] = []
+    @State private var chapter = 0
+    @State private var kind = Kind.live
+    @State private var loaded = false
+    @State private var failed = false
+    @State private var epub: Epub?
+    @State private var along: ReadAlong?
+    @State private var alignment: HeardAlignment?
+    @State private var marks: [SentenceClock.Mark] = []
+    @State private var heardCount = -1
+    @State private var signature = ""
+    @State private var current: Int?
+    @State private var following = true
+    @State private var target: Int?          // a paragraph to scroll to
+    @State private var targetY = 0.5
+    @State private var scrollRequest = 0
+    @State private var visible: Set<Int> = []
+    @State private var panel: String?
+    @State private var confirmClear = false
+    private let live = LiveText.shared
+    private let tick = Timer.publish(every: 0.1, on: .main, in: .common).autoconnect()
+    private let slowTick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+
+    private var look: ReaderLook { ReaderLook(theme: theme, dark: scheme == .dark) }
     private var listening: Bool { player.book?.id == book.id }
-    private var locale: Locale { Hearing.locale(for: BookLanguage.normalize(book.language) ?? BookLanguage.normalize(model?.epub.language)) }
+    private var design: Font.Design { font == "sans" ? .default : .serif }
+    private var locale: Locale { language ?? Hearing.locale(for: BookLanguage.normalize(book.language) ?? BookLanguage.normalize(epub?.language)) }
+    // Whether the text needs times from listening: live text, or an ebook without its own.
+    private var needsHearing: Bool { kind == .live || (kind == .ebook && along?.exact != true) }
+    private var shown: ReaderChapter? { chapters.indices.contains(chapter) ? chapters[chapter] : nil }
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                look.background.ignoresSafeArea()
-                if let model { WebContainer(view: model.webView) }
-                else if failed {
-                    ContentUnavailableView("Couldn’t open this ebook", systemImage: "book.closed",
-                                           description: Text("It may be damaged. Try adding it again."))
-                } else { ProgressView() }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 16) { page }
+                        .font(.system(size: size, design: design))
+                        .foregroundStyle(look.foreground)
+                        .tint(look.foreground)   // sentences are links, and shouldn't look like them
+                        .padding(.horizontal, 22).padding(.vertical, 24)
+                        .frame(maxWidth: 700).frame(maxWidth: .infinity)
+                }
+                .id(chapter)
+                .simultaneousGesture(DragGesture(minimumDistance: 10).onChanged { _ in following = false })
+                .onChange(of: scrollRequest) { scroll(proxy) }
+                .onAppear { scroll(proxy) }
             }
+            .environment(\.openURL, OpenURLAction { url in
+                if let id = Int(url.lastPathComponent) { play(sentence: id) }
+                return .handled
+            })
+            .background(look.background.ignoresSafeArea())
+            .navigationTitle(shown.map(\.title).flatMap { $0.isEmpty ? nil : $0 } ?? book.title)
             .navigationBarTitleDisplayMode(.inline)
-            .navigationTitle(model.flatMap(chapterTitle) ?? book.title)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("Done") { savePosition(); dismiss() } }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button { panel = "toc" } label: { Image(systemName: "list.bullet") }.disabled(model == nil).accessibilityLabel("Contents")
-                    Button { panel = "look" } label: { Image(systemName: "textformat.size") }.accessibilityLabel("Text settings")
+                    if kind != .live {
+                        Button { panel = "toc" } label: { Image(systemName: "list.bullet") }.accessibilityLabel("Contents")
+                    }
+                    Button { panel = "look" } label: { Image(systemName: "textformat.size") }.accessibilityLabel("Reading settings")
                 }
             }
-            .safeAreaInset(edge: .bottom) { if let model { bar(model) } }
+            .safeAreaInset(edge: .bottom) { bar }
         }
         .task { await start() }
-        .onReceive(tick) { _ in followAudio() }
-        .onChange(of: look) { model?.look = look; model?.restyle(); shown = "" }
-        .onChange(of: model?.frac) { savePosition() }
-        .sheet(isPresented: Binding(get: { panel == "toc" }, set: { if !$0 { panel = nil } })) {
-            if let model { ContentsList(model: model) { panel = nil } }
+        .onReceive(tick) { _ in follow() }
+        .onReceive(slowTick) { _ in
+            guard loaded, listening, needsHearing else { return }
+            Task { await live.keepAhead(book: book, player: player, locale: locale) }
         }
-        .sheet(isPresented: Binding(get: { panel == "look" }, set: { if !$0 { panel = nil } })) {
-            ReaderLookSheet(size: $size, theme: $theme, font: $font, along: along, exact: exact, book: book, sync: sync, locale: locale) { shown = "" }
-                .presentationDetents([.medium])
+        .onDisappear { savePosition() }
+        .sheet(isPresented: Binding(get: { panel == "toc" }, set: { if !$0 { panel = nil } })) { contents }
+        .sheet(isPresented: Binding(get: { panel == "look" }, set: { if !$0 { panel = nil } })) { settings.presentationDetents([.medium, .large]) }
+    }
+
+    // MARK: Page
+
+    @ViewBuilder private var page: some View {
+        if failed {
+            ContentUnavailableView("Couldn’t open this ebook", systemImage: "book.closed",
+                                   description: Text("It may be damaged. Try adding it again."))
+        } else if !loaded {
+            ProgressView().frame(maxWidth: .infinity)
+        } else if let shown {
+            if chapter > 0 { Button("Previous chapter") { turn(to: chapter - 1) }.buttonStyle(.bordered).frame(maxWidth: .infinity) }
+            if kind == .transcript && !shown.title.isEmpty { Text(shown.title).font(.system(size: size * 1.3, weight: .bold, design: design)) }
+            ForEach(shown.paragraphs) { p in
+                Text(attributed(p)).id(p.id)
+                    .onAppear { visible.insert(p.id) }
+                    .onDisappear { visible.remove(p.id) }
+            }
+            if chapter + 1 < chapters.count { Button("Next chapter") { turn(to: chapter + 1) }.buttonStyle(.bordered).frame(maxWidth: .infinity) }
+        } else {
+            Text(listening ? "Listening ahead. The text turns up in a moment." : "Start the audiobook, and the text is written out just ahead of where you are.")
+                .foregroundStyle(look.foreground.opacity(0.6)).padding(.top, 40)
+        }
+    }
+
+    private func attributed(_ p: ReaderParagraph) -> AttributedString {
+        p.sentences.reduce(into: AttributedString()) { out, s in
+            var piece = AttributedString(s.text)
+            piece.link = URL(string: "shelf://sentence/\(s.id)")
+            if s.id == current { piece.backgroundColor = look.highlight }
+            out += piece
+            out += AttributedString(" ")
         }
     }
 
     // MARK: Opening
 
     private func start() async {
-        guard let epub = BookOpener.open(url) else { failed = true; return }
-        let model = ReaderModel(epub), along = ReadAlong(source: .epub(epub), bookID: book.id)
-        model.look = look
-        self.model = model; self.along = along
-        let saved = savedPosition()
-        model.open(saved?.page ?? firstPage(epub), fraction: saved?.fraction)
-        await along.prepare()
-        followAudio()
-    }
-    // Past the cover and the copyright page.
-    private func firstPage(_ epub: Epub) -> Int {
-        epub.toc.first.flatMap { epub.index(of: $0.path) } ?? 0
-    }
-    private func chapterTitle(_ model: ReaderModel) -> String? {
-        model.epub.toc.last { (model.epub.index(of: $0.path) ?? 0) <= model.spine }?.title
-    }
-
-    private func savedPosition() -> (page: Int, fraction: Double)? {
-        let all = Prefs.d.dictionary(forKey: Scope.key("readerPosition")) as? [String: [Double]] ?? [:]
-        guard let p = all[book.id], p.count == 2 else { return nil }
-        return (Int(p[0]), p[1])
-    }
-    private func savePosition() {
-        guard let model, !model.loading else { return }
-        var all = Prefs.d.dictionary(forKey: Scope.key("readerPosition")) as? [String: [Double]] ?? [:]
-        all[book.id] = [Double(model.spine), model.frac]
-        Prefs.d.set(all, forKey: Scope.key("readerPosition"))
+        guard !loaded else { return }
+        if font == "serif" { font = "publisher" }   // both are the serif face now
+        if let url, url.pathExtension.lowercased() == "shelftranscript" {
+            kind = .transcript
+            let found = await Task.detached(priority: .userInitiated) {
+                (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(TranscriptFile.self, from: $0) }
+            }.value
+            guard let found else { failed = true; return }
+            chapters = ReaderDocument.transcript(found)
+            marks = chapters.flatMap { $0.paragraphs.flatMap(\.sentences) }
+                .compactMap { s in s.start.map { SentenceClock.Mark(id: s.id, start: $0, end: s.end ?? $0) } }
+                .sorted { $0.start < $1.start }
+        } else if let url {
+            kind = .ebook
+            guard let epub = BookOpener.open(url) else { failed = true; return }
+            let along = ReadAlong(source: .epub(epub), bookID: book.id)
+            await along.prepare()
+            self.epub = epub; self.along = along
+            chapters = await ReaderDocument.ebook(epub, along: along)
+            guard !chapters.isEmpty else { failed = true; return }
+            let words = chapters.flatMap { $0.paragraphs.flatMap(\.sentences) }.flatMap { HeardAlignment.tokens($0.text) }
+            alignment = await Task.detached(priority: .userInitiated) { HeardAlignment(book: words) }.value
+            live.open(book)
+        } else {
+            kind = .live
+            live.open(book); LiveText.setPreferred(true, book.id)
+        }
+        loaded = true
+        if kind == .live { refreshTimes() }   // shows what was written before, even with nothing playing
+        restorePosition()
     }
 
     // MARK: Following the narration
 
-    private func followAudio() {
-        guard let model, let along, along.isReady, listening, let seconds = player.liveBookSeconds else { return }
-        Task { await sync.auto(book: book, player: player, along: along, locale: locale) }
-        let sig = "\(along.lead)-\(player.tracks.count)-\(player.chapters.count)-\(Int(player.bookDuration))"
-        if sig != signature {
-            along.rebuild(audio: player.audioChapters(), duration: player.bookDuration, tracks: player.trackSpans())
-            exact = along.exact
-            signature = sig; shown = ""
+    private func follow() {
+        guard loaded, listening, let seconds = player.liveBookSeconds else { return }
+        refreshTimes()
+        let now = SentenceClock.current(at: seconds - offset, in: marks)
+        if now != current {
+            current = now
+            if following { reveal() }
+        } else if now == nil, following {
+            revealEstimate(seconds)
         }
-        guard model.following, !model.loading else { return }
-        // A narrated book names the sentence outright.
-        if along.exact, let sentence = along.sentence(at: seconds - delay) {
-            if sentence.page != model.spine { model.open(sentence.page, fragment: sentence.fragment); shown = ""; return }
-            let key = "\(sentence.page)#\(sentence.fragment)"
-            guard key != shown else { return }
-            shown = key
-            model.highlightSentence(sentence.fragment, scroll: true)
-            return
+    }
+
+    // Works the sentence times out again when there's something new to go on.
+    private func refreshTimes() {
+        switch kind {
+        case .transcript: break
+        case .live:
+            guard live.sentences.count != heardCount else { return }
+            heardCount = live.sentences.count
+            chapters = ReaderDocument.live(live.sentences)
+            marks = live.sentences.enumerated().map { SentenceClock.Mark(id: $0.offset, start: $0.element.start, end: $0.element.end) }
+        case .ebook:
+            guard let along else { return }
+            let sig = "\(player.tracks.count)-\(player.chapters.count)-\(Int(player.bookDuration))"
+            let changed = sig != signature
+            if changed {
+                along.rebuild(audio: player.audioChapters(), duration: player.bookDuration, tracks: player.trackSpans())
+                signature = sig
+            }
+            if along.exact {
+                // A narrated ebook carries its own timing.
+                guard changed else { return }
+                let list = allSentences.map { (id: $0.id, start: along.seconds(atWord: $0.place)) }
+                marks = list.indices.map { SentenceClock.Mark(id: list[$0].id, start: list[$0].start,
+                                                              end: $0 + 1 < list.count ? list[$0 + 1].start : list[$0].start + 10) }
+            } else if live.words.count != heardCount, alignment != nil {
+                heardCount = live.words.count
+                alignment?.listen(live.words)
+                marks = alignment?.marks(allSentences) ?? []
+            }
         }
-        let target = along.page(forWord: along.word(at: seconds - delay))
-        if target.index != model.spine { model.open(target.index, fraction: target.fraction); shown = ""; return }
-        let key = "\(target.index)-\(Int(target.fraction * 4000))"
-        guard key != shown else { return }
-        shown = key
-        model.highlight(target.fraction, scroll: true)
     }
 
-    private func playFrom(_ model: ReaderModel, _ fraction: Double) {
-        guard let along else { return }
-        player.jump(toBookSeconds: along.seconds(atWord: along.word(page: model.spine, fraction: fraction)))
-        model.tapped = nil; model.following = true; shown = ""
+    private var allSentences: [ReaderSentence] { chapters.flatMap { $0.paragraphs.flatMap(\.sentences) } }
+
+    // Brings the sentence being said onto the screen.
+    private func reveal() {
+        guard let current else { return }
+        for (i, c) in chapters.enumerated() {
+            for p in c.paragraphs where p.sentences.contains(where: { $0.id == current }) {
+                // A long paragraph is scrolled to the part of it being read, not just its middle.
+                let lengths = p.sentences.map { Double($0.text.count) }
+                let before = zip(p.sentences, lengths).prefix { $0.0.id != current }.reduce(0) { $0 + $1.1 }
+                chapter = i
+                show(p.id, at: before / max(lengths.reduce(0, +), 1))
+                return
+            }
+        }
     }
-    // The narrator is at the tapped spot right now. Corrects the estimate from here on.
-    private func markHere(_ model: ReaderModel, _ fraction: Double) {
-        guard let along, let seconds = player.bookSeconds else { return }
-        along.mark(seconds: seconds, word: along.word(page: model.spine, fraction: fraction))
-        model.tapped = nil; model.following = true; shown = ""
+    // Before the words have been heard, go to roughly the right place, without marking a sentence that may be wrong.
+    private func revealEstimate(_ seconds: Double) {
+        guard kind == .ebook, let along, !signature.isEmpty else { return }
+        let word = along.word(at: seconds)
+        for (i, c) in chapters.enumerated().reversed() {
+            if let p = c.paragraphs.last(where: { ($0.sentences.first?.place ?? .infinity) <= word }) {
+                chapter = i
+                show(p.id, at: 0.4)
+                return
+            }
+        }
+    }
+    private func show(_ paragraph: Int, at y: Double) {
+        let y = min(max(y, 0), 1)
+        guard target != paragraph || abs(targetY - y) > 0.001 else { return }
+        target = paragraph; targetY = y; scrollRequest += 1
+    }
+    private func scroll(_ proxy: ScrollViewProxy) {
+        guard let id = target else { return }
+        // After the page has been laid out, which matters just after a chapter changes.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+            withAnimation { proxy.scrollTo(id, anchor: UnitPoint(x: 0.5, y: targetY)) }
+        }
     }
 
-    // MARK: Bottom bar
-
-    private func bar(_ model: ReaderModel) -> some View {
-        ReadAlongBar(book: book, hasTap: model.tapped != nil,
-                     following: Binding(get: { model.following }, set: { model.following = $0; shown = "" }),
-                     playFrom: { if let t = model.tapped { playFrom(model, t) } },
-                     mark: { if let t = model.tapped { markHere(model, t) } },
-                     dismissTap: { model.tapped = nil },
-                     syncing: sync.busy, syncStatus: sync.status, canCorrect: !exact,
-                     sync: { if let along { Task { await sync.syncNow(book: book, player: player, along: along, locale: locale) } } })
+    private func turn(to i: Int, paragraph: Int? = nil) {
+        guard chapters.indices.contains(i) else { return }
+        following = false; visible = []
+        chapter = i
+        target = nil
+        if let id = paragraph ?? chapters[i].paragraphs.first?.id {
+            DispatchQueue.main.async { show(id, at: 0) }
+        }
     }
+
+    // Tapping a sentence plays from it.
+    private func play(sentence id: Int) {
+        guard listening else { return }
+        let found = marks.first { $0.id == id }?.start
+        var estimate: Double?
+        if found == nil, let along, let s = allSentences.first(where: { $0.id == id }) { estimate = along.seconds(atWord: s.place) }
+        guard let t = found ?? estimate else { return }
+        player.jump(toBookSeconds: t)
+        following = true
+    }
+
+    // MARK: Your place
+
+    private func restorePosition() {
+        let all = Prefs.d.dictionary(forKey: Scope.key("readerPosition")) as? [String: [Double]] ?? [:]
+        guard kind != .live, let p = all[book.id], p.count == 2, let i = chapters.firstIndex(where: { $0.page >= Int(p[0]) }) else { return }
+        chapter = i
+        let list = chapters[i].paragraphs
+        if !list.isEmpty { show(list[min(max(Int(p[1] * Double(list.count)), 0), list.count - 1)].id, at: 0) }
+    }
+    private func savePosition() {
+        guard kind != .live, loaded, let shown,
+              let i = shown.paragraphs.firstIndex(where: { visible.contains($0.id) }) else { return }
+        var all = Prefs.d.dictionary(forKey: Scope.key("readerPosition")) as? [String: [Double]] ?? [:]
+        all[book.id] = [Double(shown.page), Double(i) / Double(shown.paragraphs.count)]
+        Prefs.d.set(all, forKey: Scope.key("readerPosition"))
+    }
+
+    // MARK: Sheets and bar
+
+    private var contents: some View {
+        NavigationStack {
+            List {
+                if kind == .ebook, let epub {
+                    ForEach(epub.toc) { entry in
+                        Button { open(entry, in: epub); panel = nil } label: {
+                            Text(entry.title).padding(.leading, CGFloat(entry.level) * 16).foregroundStyle(.primary)
+                        }
+                    }
+                } else {
+                    ForEach(chapters.indices, id: \.self) { i in
+                        Button { turn(to: i); panel = nil } label: { Text(chapters[i].title).foregroundStyle(.primary) }
+                    }
+                }
+            }
+            .navigationTitle("Contents").navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Done") { panel = nil } }
+        }
+    }
+    private func open(_ entry: TocEntry, in epub: Epub) {
+        guard let page = epub.index(of: entry.path), let i = chapters.firstIndex(where: { $0.page >= page }) else { return }
+        // Several chapters can share one file, so find the spot within it.
+        var paragraph: Int?
+        if chapters[i].page == page, let fragment = entry.fragment, let html = epub.html(page),
+           let first = chapters[i].paragraphs.first?.sentences.first?.word {
+            let want = first + ReadAlong.offset(of: fragment, in: html)
+            paragraph = chapters[i].paragraphs.last { ($0.sentences.first?.word ?? .max) <= want }?.id
+        }
+        turn(to: i, paragraph: paragraph)
+    }
+
+    private var settings: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Stepper("Text size: \(Int(size))", value: $size, in: 14...34, step: 1)
+                    Picker("Theme", selection: $theme) {
+                        Text("Match system").tag("system"); Text("Light").tag("light"); Text("Sepia").tag("sepia"); Text("Dark").tag("dark")
+                    }
+                    Picker("Font", selection: $font) {
+                        Text("Serif").tag("publisher"); Text("Sans-serif").tag("sans")
+                    }
+                }
+                Section { HighlightDelayRow() } header: { Text("Highlight timing") } footer: {
+                    Text("If the highlight runs ahead of the narrator, make it later. If it lags, make it earlier.")
+                }
+                if kind == .live {
+                    Section { Button("Clear the text", role: .destructive) { confirmClear = true } }
+                }
+            }
+            .navigationTitle("Reading").navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Done") { panel = nil } }
+            .confirmationDialog("Clear the text", isPresented: $confirmClear, titleVisibility: .visible) {
+                Button("Clear the text", role: .destructive) { live.clear(book); heardCount = -1; current = nil; refreshTimes(); panel = nil }
+            } message: { Text("It will be written out again as you listen.") }
+        }
+    }
+
+    private var statusText: String? {
+        guard listening, needsHearing else { return nil }
+        if let status = live.status { return status }
+        if kind == .ebook, loaded, current == nil {
+            return live.ahead < 30 ? "Listening to find your place…" : "Couldn’t match this part to the ebook."
+        }
+        if kind == .live, live.ahead >= 5 {
+            let ahead = live.ahead >= 60 ? "\(Int(live.ahead / 60)) min" : "\(Int(live.ahead)) sec"
+            return "Text ready for the next \(ahead)" + (live.fromDownload.map { $0 ? " · from the download" : " · from the stream" } ?? "")
+        }
+        return nil
+    }
+
+    private var bar: some View {
+        ReadAlongBar(book: book, hasTap: false,
+                     following: Binding(get: { following }, set: { following = $0; if $0 { target = nil; reveal() } }),
+                     playFrom: {}, mark: {}, dismissTap: {}, syncStatus: statusText, canCorrect: false)
+    }
+}
+
+// Text written as you listen, in the same reader.
+struct LiveTextView: View {
+    let book: Item
+    let locale: Locale
+    var body: some View { TextReaderView(book: book, url: nil, language: locale) }
 }
 
 // The strip along the bottom of either reader: play and pause, following the audio, and what to do with a tapped spot.
@@ -162,7 +380,7 @@ struct ReadAlongBar: View {
     let dismissTap: () -> Void
     var syncing = false
     var syncStatus: String?
-    var canCorrect = true   // a narrated book is already exact
+    var canCorrect = true
     var sync: (() -> Void)?
     @Environment(Player.self) private var player
     private var listening: Bool { player.book?.id == book.id }
@@ -202,74 +420,23 @@ struct ReadAlongBar: View {
     }
 }
 
-private struct ContentsList: View {
-    let model: ReaderModel
-    let close: () -> Void
-    var body: some View {
-        NavigationStack {
-            List(model.epub.toc) { entry in
-                Button { model.open(entry); close() } label: {
-                    Text(entry.title).padding(.leading, CGFloat(entry.level) * 16).foregroundStyle(.primary)
-                }
-            }
-            .navigationTitle("Contents").navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Done") { close() } }
-            .overlay { if model.epub.toc.isEmpty { Text("This book has no contents list.").foregroundStyle(.secondary) } }
-        }
-    }
-}
-
-// How long the highlight waits before moving on, shared by both readers.
+// The highlight's timing in seconds, shared by every reader.
 struct HighlightDelayRow: View {
-    @AppStorage("readAlongDelay") private var delay = 0.5
-    var body: some View {
-        Stepper(value: $delay, in: -0.5...2, step: 0.1) { Text("Highlight delay: \(delay, specifier: "%.1f") s") }
-    }
-}
-
-private struct ReaderLookSheet: View {
-    @Binding var size: Double
-    @Binding var theme: String
-    @Binding var font: String
-    let along: ReadAlong?
-    let exact: Bool
-    let book: Item
-    let sync: SpeechSync
-    let locale: Locale
-    let changed: () -> Void
-    @Environment(\.dismiss) private var dismiss
-    @State private var confirm = false
+    @AppStorage(HighlightTiming.key) private var offset = HighlightTiming.standard
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    Stepper("Text size: \(Int(size))", value: $size, in: 14...34, step: 1)
-                    Picker("Theme", selection: $theme) {
-                        Text("Match system").tag("system"); Text("Light").tag("light"); Text("Sepia").tag("sepia"); Text("Dark").tag("dark")
-                    }
-                    Picker("Font", selection: $font) {
-                        Text("Book’s own").tag("publisher"); Text("Serif").tag("serif"); Text("Sans-serif").tag("sans")
-                    }
-                }
-                Section { HighlightDelayRow() } footer: { Text("How long the highlight waits before moving to the next sentence.") }
-                if exact {
-                    Section { Label("This ebook carries its own timing, so the text follows the narration exactly.", systemImage: "checkmark.seal") }
-                }
-                SyncSection(book: book, along: along, locale: locale, sync: sync, exact: exact)
-                if let along, along.hasMarks {
-                    Section {
-                        Button("Forget the spots I marked", role: .destructive) { confirm = true }
-                    } footer: {
-                        Text("Tap a sentence and choose “Narrator is here” to correct where the text and narration line up.")
-                    }
-                }
+        VStack(spacing: 10) {
+            Text(HighlightTiming.label(offset)).font(.headline).monospacedDigit()
+            HStack {
+                step("−1 s", -1); step("−0.1 s", -0.1)
+                step("+0.1 s", 0.1); step("+1 s", 1)
             }
-            .navigationTitle("Reading").navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Done") { dismiss() } }
-            .confirmationDialog("Forget the spots I marked", isPresented: $confirm, titleVisibility: .visible) {
-                Button("Forget them", role: .destructive) { along?.resetMarks(); changed() }
-            }
+            Button("Reset") { offset = HighlightTiming.standard }.font(.footnote)
         }
+        .buttonStyle(.bordered)   // also keeps a tap on the row from pressing every button
+        .frame(maxWidth: .infinity)
+    }
+    private func step(_ title: String, _ by: Double) -> some View {
+        Button(title) { offset = (min(max(offset + by, -10), 10) * 100).rounded() / 100 }.frame(maxWidth: .infinity)
     }
 }

@@ -110,7 +110,7 @@ struct PDFReaderView: View {
     @State private var signature = ""
     @State private var sync = SpeechSync()
     @State private var showSync = false
-    @AppStorage("readAlongDelay") private var delay = 0.5   // seconds the highlight waits before moving on
+    @AppStorage(HighlightTiming.key) private var delay = HighlightTiming.standard   // seconds later (or earlier) than the narration
     private let tick = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
     private var listening: Bool { player.book?.id == book.id }
     private var locale: Locale { Hearing.locale(for: BookLanguage.normalize(book.language)) }
@@ -159,7 +159,7 @@ struct PDFReaderView: View {
         .sheet(isPresented: $showSync) {
             NavigationStack {
                 Form {
-                    Section { HighlightDelayRow() } footer: { Text("How long the highlight waits before moving on.") }
+                    Section { HighlightDelayRow() } header: { Text("Highlight timing") }
                     SyncSection(book: book, along: along, locale: locale, sync: sync)
                     if let along, along.hasMarks {
                         Section { Button("Forget the spots I marked", role: .destructive) { along.resetMarks(); shown = "" } }
