@@ -223,7 +223,14 @@ struct Server: Decodable, Identifiable {
         try await connect(s)
     }
     func libraries(at root: URL? = nil, token t: String? = nil) async throws -> [Library] {
-        let b: Box<Sections> = try await get(url(root ?? base!, "/library/sections", token: t ?? token))
+        let b: Box<Sections>
+        if let root {
+            // Another server than the one in use. This skips get(), which points every request at the server in use.
+            if Mode.offline { throw OfflineError() }
+            b = try JSONDecoder().decode(Box<Sections>.self, from: try await raw(url(root, "/library/sections", token: t ?? token)))
+        } else {
+            b = try await get(url(base!, "/library/sections", token: token))
+        }
         return (b.MediaContainer.Directory ?? []).filter { $0.type == "artist" }.map { Library(id: $0.key, title: $0.title) }
     }
     func libraries() async throws -> [Library] { try await libraries(at: nil, token: nil) }

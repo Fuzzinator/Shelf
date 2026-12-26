@@ -144,11 +144,13 @@ struct BookTile: View {
     var body: some View {
         NavigationLink(value: book) {
             VStack(alignment: .leading, spacing: 6) {
-                Cover(book: book)
-                if let m = player.marks[book.id] { ProgressView(value: m.progress) }
-                Text(book.title).font(.system(.subheadline, design: .serif, weight: .semibold)).lineLimit(2)
-                Text(book.author).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                if let place = book.place { Text(place).font(.caption2).foregroundStyle(.tint).lineLimit(2) }
+                // Always a full square. Without this the cover shrinks to make room when the text under it is long.
+                Cover(book: book).fixedSize(horizontal: false, vertical: true)
+                // Every line keeps its space, used or not, so all the tiles in a row are the same height.
+                ProgressView(value: player.marks[book.id]?.progress ?? 0).opacity(player.marks[book.id] == nil ? 0 : 1)
+                Text(book.title).font(.system(.subheadline, design: .serif, weight: .semibold)).lineLimit(2, reservesSpace: true)
+                Text(book.author).font(.caption).foregroundStyle(.secondary).lineLimit(1, reservesSpace: true)
+                Text(book.place ?? " ").font(.caption2).foregroundStyle(.tint).lineLimit(2, reservesSpace: true)
             }.multilineTextAlignment(.leading)
         }
         .buttonStyle(.plain)
