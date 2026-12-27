@@ -88,8 +88,9 @@ struct SettingsView: View {
                     HStack(spacing: 12) {
                         SettingIcon(symbol: "books.vertical.fill", color: .accentColor)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(store.current?.libraryTitle ?? "Library").font(.headline)
-                            Text(store.sources.count > 1 ? "\(store.current?.serverName ?? "") · \(store.sources.count) libraries" : store.current?.serverName ?? "")
+                            Text("Libraries").font(.headline)
+                            Text(["Current: " + (store.current?.libraryTitle ?? "Library"), store.current?.serverName ?? ""]
+                                .filter { !$0.isEmpty }.joined(separator: " · "))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -376,6 +377,7 @@ struct AppearanceSettings: View {
                 Picker("Cover size", selection: $coverSize) { Text("Small").tag(100.0); Text("Medium").tag(150.0); Text("Large").tag(220.0) }.accentRefresh()
             }
             Section("Accent color") { ColorRow(selection: $accent) }
+            if UIApplication.shared.supportsAlternateIcons { Section("App icon") { AppIconRow() } }
             Section {
                 Toggle("Reduce Haptics", isOn: $reduceHaptics)
             } footer: {
@@ -509,5 +511,47 @@ struct AccessibilitySettings: View {
             }
         }
         .navigationTitle("Accessibility").navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// The home screen icon. "Original" is the app's own; the others are in Icons.xcassets.
+struct AppIconRow: View {
+    @State private var chosen = UIApplication.shared.alternateIconName
+    @State private var error: String?
+    private let names = ["Midnight", "Paper", "Forest", "Plum", "Sunset", "Black"]
+
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: 12)], spacing: 14) {
+            choice(nil, title: "Original", image: UIImage(named: "IconOriginalPreview"))
+            ForEach(names, id: \.self) { choice("Icon\($0)", title: $0, image: UIImage(named: "Icon\($0)Preview")) }
+        }
+        .padding(.vertical, 6)
+        if let error { Text(error).font(.footnote).foregroundStyle(.red) }
+    }
+
+    private func choice(_ name: String?, title: String, image: UIImage?) -> some View {
+        Button {
+            Task {
+                do {
+                    try await UIApplication.shared.setAlternateIconName(name)
+                    chosen = name; error = nil
+                } catch { self.error = "Couldn’t change the icon. \(error.localizedDescription)" }
+            }
+        } label: {
+            VStack(spacing: 6) {
+                Group {
+                    if let image { Image(uiImage: image).resizable() }
+                    else { Image(systemName: "app.fill").resizable().foregroundStyle(.secondary) }
+                }
+                .frame(width: 64, height: 64)
+                .clipShape(RoundedRectangle(cornerRadius: 14))
+                .overlay(RoundedRectangle(cornerRadius: 14).stroke(chosen == name ? Color.accentColor : Color.secondary.opacity(0.3),
+                                                                   lineWidth: chosen == name ? 3 : 1))
+                Text(title).font(.caption).foregroundStyle(chosen == name ? .primary : .secondary)
+            }
+        }
+        .buttonStyle(.plain)   // otherwise a tap on the row presses every icon
+        .accessibilityLabel("\(title) icon")
+        .accessibilityAddTraits(chosen == name ? .isSelected : [])
     }
 }
