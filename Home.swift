@@ -146,15 +146,46 @@ struct BookTile: View {
             VStack(alignment: .leading, spacing: 6) {
                 // Always a full square. Without this the cover shrinks to make room when the text under it is long.
                 Cover(book: book).fixedSize(horizontal: false, vertical: true)
-                // Every line keeps its space, used or not, so all the tiles in a row are the same height.
-                ProgressView(value: player.marks[book.id]?.progress ?? 0).opacity(player.marks[book.id] == nil ? 0 : 1)
-                Text(book.title).font(.system(.subheadline, design: .serif, weight: .semibold)).lineLimit(2, reservesSpace: true)
-                Text(book.author).font(.caption).foregroundStyle(.secondary).lineLimit(1, reservesSpace: true)
-                Text(book.place ?? " ").font(.caption2).foregroundStyle(.tint).lineLimit(2, reservesSpace: true)
+                    .overlay(alignment: .bottom) {
+                        if let m = player.marks[book.id] {
+                            // A dark strip behind it keeps the bar visible on any cover.
+                            ProgressView(value: m.progress)
+                                .padding(.horizontal, 8).padding(.vertical, 6)
+                                .background(.black.opacity(0.55), in: UnevenRoundedRectangle(bottomLeadingRadius: 8, bottomTrailingRadius: 8))
+                        }
+                    }
+                // A space of one height for every tile, so rows line up. What there is to show starts at the top of it.
+                textSpace.hidden().overlay(alignment: .topLeading) {
+                    // The title gets a second line only when the rest leaves room for it. Otherwise it ends in "…".
+                    ViewThatFits(in: .vertical) {
+                        details(titleLines: 2)
+                        details(titleLines: 1)
+                    }
+                }
             }.multilineTextAlignment(.leading)
         }
         .buttonStyle(.plain)
         .modifier(BookActions(book: book, recent: recent, collection: collection))
+    }
+
+    private var titleFont: Font { .system(.subheadline, design: .serif, weight: .semibold) }
+
+    private func details(titleLines: Int) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(book.title).font(titleFont).lineLimit(titleLines).truncationMode(.tail)
+            Text(book.author).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            if let place = book.place { Text(place).font(.caption2).foregroundStyle(.tint).lineLimit(2) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    // Never seen: it only sets the height, at any text size. Room for two title lines, author and series.
+    private var textSpace: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(" ").font(titleFont).lineLimit(2, reservesSpace: true)
+            Text(" ").font(.caption).lineLimit(1)
+            Text(" ").font(.caption2).lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
