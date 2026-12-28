@@ -26,6 +26,9 @@ struct TextReaderView: View {
     @State private var alignment: HeardAlignment?
     @State private var marks: [SentenceClock.Mark] = []
     @State private var heardCount = -1
+    @State private var lastLook: [Double] = []   // what the highlight was last worked out from
+    @State private var aligning = false       // matching is running in the background
+    @State private var alignmentVersion = 0   // goes up when marked spots or heard text change, so older results are dropped
     @State private var signature = ""
     @State private var current: Int?
     @State private var following = true
@@ -149,10 +152,12 @@ struct TextReaderView: View {
             let along = ReadAlong(source: .epub(epub), bookID: book.id)
             await along.prepare()
             self.epub = epub; self.along = along
-            chapters = await ReaderDocument.ebook(epub, along: along)
+            chapters = await ReaderDocument.ebook(epub, url: url, along: along)
             guard !chapters.isEmpty else { failed = true; return }
-            let words = chapters.flatMap { $0.paragraphs.flatMap(\.sentences) }.flatMap { HeardAlignment.tokens($0.text) }
-            var built = await Task.detached(priority: .userInitiated) { HeardAlignment(book: words) }.value
+            let text = chapters
+            var built = await Task.detached(priority: .userInitiated) {
+                HeardAlignment(book: text.flatMap { $0.paragraphs.flatMap(\.sentences) }.flatMap { HeardAlignment.tokens($0.text) })
+            }.value
             built.pins = savedPins()
             hasPins = !built.pins.isEmpty
             alignment = built
@@ -170,6 +175,11 @@ struct TextReaderView: View {
 
     private func follow() {
         guard loaded, listening, let seconds = player.liveBookSeconds else { return }
+        // While paused nothing moves, so there's nothing to work out unless something else has changed.
+        let look = [seconds, offset, Double(live.words.count), Double(player.tracks.count), Double(player.chapters.count),
+                    Double(player.bookDuration), Double(heardCount), Double(alignmentVersion)]
+        guard look != lastLook else { return }
+        lastLook = look
         refreshTimes()
         let now = SentenceClock.current(at: seconds - offset, in: marks)
         if now != current {
@@ -203,11 +213,29 @@ struct TextReaderView: View {
                 let list = allSentences.map { (id: $0.id, start: along.seconds(atWord: $0.place)) }
                 marks = list.indices.map { SentenceClock.Mark(id: list[$0].id, start: list[$0].start,
                                                               end: $0 + 1 < list.count ? list[$0 + 1].start : list[$0].start + 10) }
-            } else if live.words.count != heardCount, alignment != nil {
+            } else if !aligning, live.words.count != heardCount, let alignment {
                 heardCount = live.words.count
-                alignment?.listen(live.words)
-                marks = alignment?.marks(allSentences) ?? []
+                match(alignment)
             }
+        }
+    }
+
+    // Matching a long book takes long enough to stutter the page, so it's done off the main thread.
+    private func match(_ base: HeardAlignment) {
+        aligning = true
+        let words = live.words, book = chapters, version = alignmentVersion
+        Task {
+            let result = await Task.detached(priority: .userInitiated) { () -> (HeardAlignment, [SentenceClock.Mark]) in
+                var next = base
+                next.listen(words)
+                return (next, next.marks(book.flatMap { $0.paragraphs.flatMap(\.sentences) }))
+            }.value
+            aligning = false
+            // Something changed while it ran: go again.
+            guard version == alignmentVersion else { heardCount = -1; return }
+            alignment = result.0
+            marks = result.1
+            lastLook = []
         }
     }
 
@@ -308,6 +336,7 @@ struct TextReaderView: View {
         pins.append(pin)
         savePins(pins)
         alignment?.pins = pins
+        alignmentVersion += 1
         if let along { along.mark(seconds: pin.t, word: sentence.place) }
         heardCount = -1; current = nil; following = true; target = nil
         say(found != nil ? "Matched. The text is lined up." : "Couldn’t hear those words, so they’re marked as being said now.")
@@ -326,6 +355,7 @@ struct TextReaderView: View {
     private func forgetPins() {
         savePins([])
         alignment?.pins = []
+        alignmentVersion += 1
         along?.resetMarks()
         heardCount = -1; current = nil
     }
@@ -418,7 +448,7 @@ struct TextReaderView: View {
             .navigationTitle("Reading").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { panel = nil } }
             .confirmationDialog("Clear the text", isPresented: $confirmClear, titleVisibility: .visible) {
-                Button("Clear the text", role: .destructive) { live.clear(book); heardCount = -1; current = nil; refreshTimes(); panel = nil }
+                Button("Clear the text", role: .destructive) { live.clear(book); alignmentVersion += 1; heardCount = -1; current = nil; refreshTimes(); panel = nil }
             } message: { Text("It will be written out again as you listen.") }
         }
     }
@@ -439,7 +469,7 @@ struct TextReaderView: View {
 
     private var bar: some View {
         ReadAlongBar(book: book, hasTap: false,
-                     following: Binding(get: { following }, set: { following = $0; if $0 { target = nil; reveal() } }),
+                     following: Binding(get: { following }, set: { following = $0; if $0 { target = nil; lastLook = []; reveal() } }),
                      playFrom: {}, mark: {}, dismissTap: {}, syncStatus: statusText, canCorrect: false)
     }
 }

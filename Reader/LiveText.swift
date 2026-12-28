@@ -16,6 +16,8 @@ import SwiftUI
     @ObservationIgnored private var failures = 0
 
     private struct Saved: Codable { var words: [TWord]; var covered: [[Double]] }
+    // Saving a long book's words takes a while, so it happens here, in order.
+    private let writer = DispatchQueue(label: "shelf.livetext", qos: .utility)
     private func file(_ id: String) -> URL {
         URL.applicationSupportDirectory.appending(path: "live/" + (Scope.server + "-" + id).filter { $0.isLetter || $0.isNumber || $0 == "-" } + ".json")
     }
@@ -23,13 +25,15 @@ import SwiftUI
     func open(_ book: Item) {
         guard bookID != book.id else { return }
         bookID = book.id; status = nil; failures = 0; fromDownload = nil
+        writer.sync {}   // let a save in progress finish before reading
         let saved = (try? Data(contentsOf: file(book.id))).flatMap { try? JSONDecoder().decode(Saved.self, from: $0) }
         words = saved?.words ?? []; covered = saved?.covered ?? []
         rebuild()
     }
     // Throws away what's been written out for a book.
     func clear(_ book: Item) {
-        try? FileManager.default.removeItem(at: file(book.id))
+        let url = file(book.id)
+        writer.sync { try? FileManager.default.removeItem(at: url) }
         if bookID == book.id { words = []; covered = []; failures = 0; rebuild() }
     }
     static func hasSaved(_ id: String) -> Bool { FileManager.default.fileExists(atPath: shared.file(id).path) }
@@ -39,6 +43,11 @@ import SwiftUI
         return Transcription.sentences(saved.words.sorted { $0.s < $1.s })
     }
     var hasText: Bool { !sentences.isEmpty }
+    // When the heard words were last saved, to tell whether they've changed without reading them.
+    static func savedStamp(_ id: String) -> Double {
+        let values = try? shared.file(id).resourceValues(forKeys: [.contentModificationDateKey])
+        return values?.contentModificationDate?.timeIntervalSince1970 ?? 0
+    }
     static func savedWords(_ id: String) -> [TWord] {
         guard let data = try? Data(contentsOf: shared.file(id)), let saved = try? JSONDecoder().decode(Saved.self, from: data) else { return [] }
         return saved.words.sorted { $0.s < $1.s }
@@ -66,8 +75,11 @@ import SwiftUI
         covered = merged
     }
     private func persist(_ id: String) {
-        try? FileManager.default.createDirectory(at: file(id).deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? JSONEncoder().encode(Saved(words: words, covered: covered)).write(to: file(id), options: .atomic)
+        let url = file(id), saved = Saved(words: words, covered: covered)
+        writer.async {
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? JSONEncoder().encode(saved).write(to: url, options: .atomic)
+        }
     }
 
     // Called every moment or so while the text is open. Does one stretch at a time, when there isn't enough ahead.
@@ -105,13 +117,17 @@ import SwiftUI
         guard let utterances else {
             status = "This iPhone can’t recognize that language without the internet."; return
         }
+        // Another book may have been opened while this one was being listened to.
+        guard bookID == book.id else { return }
         failures = 0; status = nil
         for u in utterances { words += Transcription.words(from: u, offset: t) }
         words.sort { $0.s < $1.s }
         markCovered(t, t + length)
-        rebuild()
         persist(book.id)
         ahead = max(t + length - now, 0)
+        let all = words
+        let built = await Task.detached(priority: .userInitiated) { Transcription.sentences(all) }.value
+        if bookID == book.id, words.count == all.count { sentences = built }
     }
 }
 

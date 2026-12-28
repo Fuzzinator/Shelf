@@ -94,8 +94,7 @@ struct Cover: View {
     var body: some View {
         Color.secondary.opacity(0.15).aspectRatio(1, contentMode: .fit)
             .overlay {
-                AsyncImage(url: FileManager.default.fileExists(atPath: Downloads.cover(book.id).path) ? Downloads.cover(book.id) : store.server.artURL(book)) { $0.resizable().scaledToFill() }
-                placeholder: { Image(systemName: "book.closed").font(.title).foregroundStyle(.secondary) }
+                CoverImage(url: FileManager.default.fileExists(atPath: Downloads.cover(book.id).path) ? Downloads.cover(book.id) : store.server.artURL(book))
             }
             .clipShape(RoundedRectangle(cornerRadius: 8))
             .shadow(color: .black.opacity(0.2), radius: 6, y: 4)

@@ -205,21 +205,27 @@ enum ReaderDocument {
         transcript(TranscriptFile(title: "", author: "", chapters: [.init(title: "", sentences: list)]))
     }
 
-    @MainActor static func ebook(_ epub: Epub, along: ReadAlong) async -> [ReaderChapter] {
-        let pages = await Task.detached(priority: .userInitiated) { BookText.extract(epub) }.value
+    @MainActor static func ebook(_ epub: Epub, url: URL, along: ReadAlong) async -> [ReaderChapter] {
+        let docWords = along.docWords, docStart = along.docStart
+        return await Task.detached(priority: .userInitiated) {
+            build(epub, BookText.extract(epub, savedFor: url), docWords: docWords, docStart: docStart)
+        }.value
+    }
+
+    private static func build(_ epub: Epub, _ pages: [BookText.PageText], docWords: [Int], docStart: [Double]) -> [ReaderChapter] {
         var chapters: [ReaderChapter] = []
         var n = 0, p = 0, word = 0
-        for page in pages where along.docWords.indices.contains(page.page) {
+        for page in pages where docWords.indices.contains(page.page) {
             let counted = page.paragraphs.reduce(0) { $0 + $1.reduce(0) { $0 + $1.words } }
             // ReadAlong counts a page's words a little differently, so scale one to the other.
-            let scale = Double(along.docWords[page.page]) / Double(max(counted, 1))
+            let scale = Double(docWords[page.page]) / Double(max(counted, 1))
             var run = 0
             let paragraphs = page.paragraphs.map { raw -> ReaderParagraph in
                 p += 1
                 return ReaderParagraph(id: p, sentences: raw.map { s in
                     let count = HeardAlignment.tokens(s.text).count
                     let sentence = ReaderSentence(id: n, text: s.text, word: word, words: count,
-                                                  place: along.docStart[page.page] + Double(run) * scale)
+                                                  place: docStart[page.page] + Double(run) * scale)
                     n += 1; word += count; run += s.words
                     return sentence
                 })

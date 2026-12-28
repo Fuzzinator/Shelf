@@ -59,7 +59,7 @@ enum StorageTools {
     }
 
     // Covers and other pictures already loaded. They are fetched again when needed.
-    static func clearImageCache() { URLCache.shared.removeAllCachedResponses() }
+    static func clearImageCache() { URLCache.shared.removeAllCachedResponses(); CoverCache.images.removeAllObjects() }
     static func clearMetadata() {
         for url in metadataFiles() { try? FileManager.default.removeItem(at: url) }
     }

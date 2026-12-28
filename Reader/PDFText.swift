@@ -12,29 +12,43 @@ enum PDFText {
     static func cache(_ pdf: URL) -> URL { pdf.appendingPathExtension("ocr") }                // finished recognition
     static func partial(_ pdf: URL) -> URL { pdf.appendingPathExtension("ocr-partial") }      // stopped part way
     static func removeCaches(_ pdf: URL) {
+        TextCache.remove(pdf)
         for url in [cache(pdf), partial(pdf)] { try? FileManager.default.removeItem(at: url) }
     }
     private static func load(_ url: URL) -> [Page]? {
         (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode([Page].self, from: $0) }
     }
 
-    // Whether there's text to read: recognized earlier, or on at least half of a spread of pages.
-    static func hasText(_ pdf: URL) -> Bool {
+    // The answer is remembered for each file, so its pages are only looked through once.
+    private static func key(_ pdf: URL) -> String {
+        let values = try? pdf.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+        return "pdfText-\(pdf.lastPathComponent)-\(values?.fileSize ?? 0)-\(values?.contentModificationDate?.timeIntervalSince1970 ?? 0)"
+    }
+    // What's already known, without opening the PDF. Nil if it hasn't been looked at.
+    static func knownHasText(_ pdf: URL) -> Bool? {
         if FileManager.default.fileExists(atPath: cache(pdf).path) { return true }
+        return UserDefaults.standard.object(forKey: key(pdf)) as? Bool
+    }
+    // Whether there's text to read: recognized earlier, or on at least half of a spread of pages.
+    // Looks through the file the first time, so call it off the main thread.
+    static func hasText(_ pdf: URL) -> Bool {
+        if let known = knownHasText(pdf) { return known }
         guard let doc = PDFDocument(url: pdf), doc.pageCount > 0 else { return false }
         let step = max(doc.pageCount / 20, 1)
         let sample = Array(stride(from: 0, to: doc.pageCount, by: step))
         let readable = sample.filter { words(doc.page(at: $0)?.string) >= 5 }.count
-        return readable * 2 >= sample.count
+        let result = readable * 2 >= sample.count
+        UserDefaults.standard.set(result, forKey: key(pdf))
+        return result
     }
     private static func words(_ s: String?) -> Int { s.map(ReadAlong.plainWords) ?? 0 }
 
     // The book as chapters of pages: by the PDF's own outline, or else ten pages at a time.
     static func chapters(_ pdf: URL) -> [BookOpener.Chapter] {
         guard let doc = PDFDocument(url: pdf) else { return [] }
-        var pages = load(cache(pdf)) ?? tidy((0..<doc.pageCount).map { i in
-            autoreleasepool { doc.page(at: i).map(lines(of:)) ?? [] }
-        })
+        var pages = load(cache(pdf)) ?? TextCache.value(for: pdf, kind: "pdf") {
+            tidy((0..<doc.pageCount).map { i in autoreleasepool { doc.page(at: i).map(lines(of:)) ?? [] } })
+        }
         guard !pages.isEmpty else { return [] }
         // A paragraph that runs over a page break is put back together.
         for i in 1..<max(pages.count, 1) {

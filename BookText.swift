@@ -58,7 +58,7 @@ enum BookClock {
 
 @MainActor final class BookText {
     static let shared = BookText()
-    private static var readablePDFs: [URL: Bool] = [:]
+    private static var checking: Set<URL> = []   // PDFs being looked at for text
     private var cache: [String: (key: String, index: BookTextIndex)] = [:]
     private var building: [String: Task<BookTextIndex?, Never>] = [:]
 
@@ -66,8 +66,19 @@ enum BookClock {
     static func available(for id: String) -> Bool {
         if let url = EbookLibrary.shared.url(for: id) {
             if url.pathExtension.lowercased() != "pdf" { return true }
-            if readablePDFs[url] == nil || readablePDFs[url] == false { readablePDFs[url] = PDFText.hasText(url) }
-            if readablePDFs[url] == true { return true }
+            switch PDFText.knownHasText(url) {
+            case .some(true): return true
+            case .some(false): break
+            case .none:
+                // Look in the background. Until then, assume there's text: a search of a picture PDF just finds none.
+                if checking.insert(url).inserted {
+                    Task {
+                        _ = await Task.detached(priority: .utility) { PDFText.hasText(url) }.value
+                        checking.remove(url)
+                    }
+                }
+                return true
+            }
         }
         return LiveText.hasSaved(id)
     }
@@ -75,12 +86,16 @@ enum BookClock {
     // The book's sentences with their times. `tracks` are the book's files, which an ebook needs to place its text in the audio.
     func index(for book: Item, tracks: [Item]) async -> BookTextIndex? {
         let duration = BookClock.duration(tracks)
-        if let url = EbookLibrary.shared.url(for: book.id), url.pathExtension.lowercased() != "pdf" || PDFText.hasText(url) {
+        var ebook = EbookLibrary.shared.url(for: book.id)
+        if let url = ebook, url.pathExtension.lowercased() == "pdf" {
+            if await Task.detached(priority: .userInitiated, operation: { PDFText.hasText(url) }).value == false { ebook = nil }
+        }
+        if let url = ebook {
             let transcript = url.pathExtension.lowercased() == "shelftranscript"
             let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate?.timeIntervalSince1970 ?? 0
             let marks = Prefs.d.data(forKey: Scope.key("readAlongAnchors"))?.count ?? 0
             let leads = (Prefs.d.dictionary(forKey: Scope.key("readAlongLead")) ?? [:]).count
-            let key = "\(url.lastPathComponent)-\(modified)-\(Int(duration))-\(marks)-\(leads)-\(LiveText.savedWords(book.id).count)"
+            let key = "\(url.lastPathComponent)-\(modified)-\(Int(duration))-\(marks)-\(leads)-\(LiveText.savedStamp(book.id))"
             if let c = cache[book.id], c.key == key { return c.index }
             if let running = building[book.id + key] { return await running.value }
             let task = Task { () -> BookTextIndex? in
@@ -122,47 +137,59 @@ enum BookClock {
         guard !tracks.isEmpty else { return nil }
         let opened = await Task.detached(priority: .userInitiated) { BookOpener.open(url) }.value
         guard let epub = opened else { return nil }
-        let pages = await Task.detached(priority: .userInitiated) { Self.extract(epub) }.value
+        let pages = await Task.detached(priority: .userInitiated) { Self.extract(epub, savedFor: url) }.value
         let along = ReadAlong(source: .epub(epub), bookID: book.id)
         await along.prepare()
         guard along.isReady else { return nil }
         along.rebuild(audio: Transcriber.chapterList(book: book, tracks: tracks), duration: BookClock.duration(tracks), tracks: BookClock.spans(tracks))
-        var out: [TextSentence] = []
-        var spoken: [ReaderSentence] = []   // the same sentences, for lining up with what has been heard
-        var tokens: [String] = []
-        var paragraph = 0
-        let story = along.storyStart
-        for page in pages where along.docWords.indices.contains(page.page) {
-            let total = page.paragraphs.reduce(0) { $0 + $1.reduce(0) { $0 + $1.words } }
-            guard total > 0 else { continue }
-            // The page's words as counted here and as the read-along counts them differ a little, so scale one to the other.
-            let scale = Double(along.docWords[page.page]) / Double(total)
-            var run = 0
-            for p in page.paragraphs {
-                paragraph += 1
-                for s in p {
-                    let word = along.docStart[page.page] + Double(run) * scale
-                    run += s.words
-                    if word < story { continue }   // the cover and other front matter aren't in the audio
-                    let said = HeardAlignment.tokens(s.text)
-                    spoken.append(ReaderSentence(id: out.count, text: s.text, word: tokens.count, words: said.count))
-                    tokens += said
-                    out.append(TextSentence(id: out.count, text: s.text, key: s.key, start: along.seconds(atWord: word), paragraph: paragraph))
+        // Going through a whole book happens off the main thread; only the timing lookups need it.
+        let docWords = along.docWords, docStart = along.docStart, story = along.storyStart
+        let made = await Task.detached(priority: .userInitiated) { () -> ([(TextSentence, Double)], [ReaderSentence], [String]) in
+            var list: [(TextSentence, Double)] = []
+            var spoken: [ReaderSentence] = []   // the same sentences, for lining up with what has been heard
+            var tokens: [String] = []
+            var paragraph = 0
+            for page in pages where docWords.indices.contains(page.page) {
+                let total = page.paragraphs.reduce(0) { $0 + $1.reduce(0) { $0 + $1.words } }
+                guard total > 0 else { continue }
+                // The page's words as counted here and as the read-along counts them differ a little, so scale one to the other.
+                let scale = Double(docWords[page.page]) / Double(total)
+                var run = 0
+                for p in page.paragraphs {
+                    paragraph += 1
+                    for s in p {
+                        let word = docStart[page.page] + Double(run) * scale
+                        run += s.words
+                        if word < story { continue }   // the cover and other front matter aren't in the audio
+                        let said = HeardAlignment.tokens(s.text)
+                        spoken.append(ReaderSentence(id: list.count, text: s.text, word: tokens.count, words: said.count))
+                        tokens += said
+                        list.append((TextSentence(id: list.count, text: s.text, key: s.key, start: 0, paragraph: paragraph), word))
+                    }
                 }
             }
+            return (list, spoken, tokens)
+        }.value
+        let (list, spoken, tokens) = made
+        guard !list.isEmpty else { return nil }
+        let timed = list.map { s, word in
+            TextSentence(id: s.id, text: s.text, key: s.key, start: along.seconds(atWord: word), paragraph: s.paragraph)
         }
-        guard !out.isEmpty else { return nil }
+        let exact = along.exact, id = book.id
+        let stampedWords = exact ? [] : LiveText.savedWords(id)
         // Where the audio has been heard, real times replace the estimates.
-        let heard = LiveText.savedWords(book.id)
-        if !along.exact, !heard.isEmpty {
+        let out = await Task.detached(priority: .userInitiated) { () -> [TextSentence] in
+            var out = timed
+            guard !stampedWords.isEmpty else { return out }
             var alignment = HeardAlignment(book: tokens)
-            alignment.listen(heard)
+            alignment.listen(stampedWords)
             for mark in alignment.marks(spoken) {
                 let s = out[mark.id]
                 out[mark.id] = TextSentence(id: s.id, text: s.text, key: s.key, start: mark.start, paragraph: s.paragraph)
             }
-        }
-        return BookTextIndex(sentences: out, exact: along.exact, partial: false)
+            return out
+        }.value
+        return BookTextIndex(sentences: out, exact: exact, partial: false)
     }
 
     // MARK: Building sentences
@@ -177,9 +204,12 @@ enum BookClock {
         return out
     }
 
-    struct RawSentence: Sendable { let text, key: String; let words: Int }
-    struct PageText: Sendable { let page: Int; let paragraphs: [[RawSentence]] }
+    struct RawSentence: Codable, Sendable { let text, key: String; let words: Int }
+    struct PageText: Codable, Sendable { let page: Int; let paragraphs: [[RawSentence]] }
 
+    nonisolated static func extract(_ epub: Epub, savedFor url: URL) -> [PageText] {
+        TextCache.value(for: url, kind: "pages") { extract(epub) }
+    }
     nonisolated static func extract(_ epub: Epub) -> [PageText] {
         var out: [PageText] = []
         for i in 0..<epub.spine.count {

@@ -59,6 +59,7 @@ enum EbookError: LocalizedError {
         }
         remove(book.id)
         files[book.id] = name
+        if ext == "pdf" { Task.detached(priority: .utility) { _ = PDFText.hasText(destination) } }
         save()
     }
     func remove(_ id: String) {
