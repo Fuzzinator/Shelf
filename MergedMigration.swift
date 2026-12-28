@@ -22,7 +22,7 @@ import Foundation
         func item(_ i: Item) -> Item {
             var i = i; i.ratingKey = new(i.ratingKey); i.parentRatingKey = i.parentRatingKey.map(new); return i
         }
-        let stores = [UserDefaults.standard, Prefs.d]
+        let stores = [Prefs.d]   // the same as UserDefaults.standard; going twice would duplicate lists
 
         for d in stores {
             // Dictionaries keyed by book (or author) id.

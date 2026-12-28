@@ -226,8 +226,8 @@ struct LibraryView: View {
         .onChange(of: simple) { if simple && (tab == 2 || tab == 4) { tab = 0 } }
         .onAppear { player.refresh() }
         .alert(player.notice ?? "", isPresented: Binding(get: { player.notice != nil }, set: { if !$0 { player.notice = nil } })) {}
-        .onChange(of: store.revision) { if store.isMerged { player.loadSaved(); downloads.load() } }
-        .task(id: "\(store.sourceID)-\(store.isMerged ? store.revision : 0)") { ReadingList.shared.reload(); EbookLibrary.shared.reload(); books = []; series = []; loading = true; await load() }
+        .onChange(of: store.mergeCount) { reloadSaved() }
+        .task(id: store.reloadKey) { await startOver() }
         .onChange(of: phase) {
             if phase == .active {
                 player.refresh()
@@ -282,6 +282,19 @@ struct LibraryView: View {
         } message: {
             Text("Turn off offline mode to see your whole library and sync your listening progress?")
         }
+    }
+    // Kept out of `body`, which is already as much as the compiler can type-check at once.
+    private func reloadSaved() {
+        player.loadSaved()
+        downloads.load()
+    }
+    private func startOver() async {
+        ReadingList.shared.reload()
+        EbookLibrary.shared.reload()
+        books = []
+        series = []
+        loading = true
+        await load()
     }
     // Settings › Automatic Library Refresh: reloads the library when it was last loaded a while ago.
     private func refreshIfDue() {
