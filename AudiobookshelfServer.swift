@@ -19,9 +19,12 @@ import Observation
         var name: String
         var isOwner: Bool
     }
-    private(set) var accounts: [String: Account] = UserDefaults.standard.data(forKey: "absAccounts")
-        .flatMap { try? JSONDecoder().decode([String: Account].self, from: $0) } ?? [:] {
-        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(accounts), forKey: "absAccounts") }
+    @ObservationIgnored var detached = false
+    private static var shared: [String: Account] = UserDefaults.standard.data(forKey: "absAccounts")
+        .flatMap { try? JSONDecoder().decode([String: Account].self, from: $0) } ?? [:]
+    private(set) var accounts: [String: Account] {
+        get { Self.shared }
+        set { Self.shared = newValue; UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: "absAccounts") }
     }
     private(set) var serverID = UserDefaults.standard.string(forKey: "absServer") ?? ""
     private(set) var libraryID = UserDefaults.standard.string(forKey: "absLibrary") ?? ""
@@ -72,6 +75,7 @@ import Observation
 
     func use(_ s: Source) {
         serverID = s.server; libraryID = s.library
+        if detached { return }
         UserDefaults.standard.set(serverID, forKey: "absServer")
         UserDefaults.standard.set(libraryID, forKey: "absLibrary")
         Scope.server = Scope.name(for: serverID)
@@ -121,9 +125,9 @@ import Observation
         accounts[id].flatMap { Self.expiry($0.access) }.map { $0.timeIntervalSinceNow < 120 } ?? false
     }
     // Everything that needs a new token at once shares one request, since each refresh token works only once.
-    private var renewing: [String: Task<Void, Error>] = [:]
+    private static var renewing: [String: Task<Void, Error>] = [:]
     private func renew(_ id: String) async throws {
-        if let running = renewing[id] { return try await running.value }
+        if let running = Self.renewing[id] { return try await running.value }
         let task = Task { @MainActor in
             guard let a = self.accounts[id], let refresh = a.refresh else { throw ServerError(status: 401) }
             var request = URLRequest(url: Self.url(a.base, "auth/refresh"), timeoutInterval: 20)
@@ -134,8 +138,8 @@ import Observation
             self.accounts[id]?.access = access
             if let next = reply.user.refreshToken { self.accounts[id]?.refresh = next }
         }
-        renewing[id] = task
-        defer { renewing[id] = nil }
+        Self.renewing[id] = task
+        defer { Self.renewing[id] = nil }
         try await task.value
     }
 

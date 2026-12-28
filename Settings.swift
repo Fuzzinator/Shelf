@@ -407,11 +407,11 @@ struct LibrariesSettings: View {
                             if s.id == store.sourceID { Image(systemName: "checkmark") }
                         }
                     }
-                    .swipeActions { if s.id != store.sourceID { Button("Remove", role: .destructive) { store.sources.removeAll { $0.id == s.id } } } }
+                    .swipeActions { if s.id != store.sourceID { Button("Remove", role: .destructive) { store.sources.removeAll { $0.id == s.id }; store.mergeIfNeeded() } } }
                 }
                 Button("Add a library or server") { adding = true }
             } footer: {
-                Text("Each server keeps its own listening positions and downloads on this phone. Swipe left to remove a library; its downloads stay in case you add it again.")
+                Text("With more than one library, they all appear together. Swipe left to remove one; its downloads stay in case you add it again.")
             }
         }
         .navigationTitle("Libraries").navigationBarTitleDisplayMode(.inline)

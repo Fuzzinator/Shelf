@@ -389,7 +389,7 @@ struct HomeView: View {
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search books")
             .refreshable { await reload() }
             .toolbar {
-                if store.sources.count > 1 {
+                if store.sources.count > 1 && !store.isMerged {
                     ToolbarItem(placement: .topBarLeading) {
                         Menu { SourceMenu() } label: { Image(systemName: "books.vertical.circle") }.accessibilityLabel("Switch library")
                     }
@@ -473,7 +473,7 @@ struct LibraryTab: View {
                 if savedSort == "Author" { savedSort = "Title"; mode = "authors" }
             }
             .safeAreaInset(edge: .top, spacing: 0) { OfflineBanner() }
-            .navigationTitle(store.sources.count > 1 ? store.current?.libraryTitle ?? "Library" : "Library")
+            .navigationTitle(store.sources.count > 1 && !store.isMerged ? store.current?.libraryTitle ?? "Library" : "Library")
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: byAuthor ? "Search authors and books" : "Search books")
             .navigationDestination(for: Item.self) { BookView(book: $0) }
             .navigationDestination(for: AuthorRoute.self) { AuthorView(name: $0.name) }
@@ -484,7 +484,7 @@ struct LibraryTab: View {
                 if !simple {
                 NavigationLink(value: DownloadsRoute(onlyCollected: false)) { DownloadBadge() }.accessibilityLabel("Downloads")
                 Menu {
-                    if store.sources.count > 1 { Menu("Switch library", systemImage: "books.vertical.circle") { SourceMenu() } }
+                    if store.sources.count > 1 && !store.isMerged { Menu("Switch library", systemImage: "books.vertical.circle") { SourceMenu() } }
                     LayoutPicker(layout: $savedLayout)
                     // Authors are always A–Z, so sorting applies to books only.
                     if !byAuthor {

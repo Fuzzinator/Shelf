@@ -226,7 +226,8 @@ struct LibraryView: View {
         .onChange(of: simple) { if simple && (tab == 2 || tab == 4) { tab = 0 } }
         .onAppear { player.refresh() }
         .alert(player.notice ?? "", isPresented: Binding(get: { player.notice != nil }, set: { if !$0 { player.notice = nil } })) {}
-        .task(id: store.sourceID) { ReadingList.shared.reload(); EbookLibrary.shared.reload(); books = []; series = []; loading = true; await load() }
+        .onChange(of: store.revision) { if store.isMerged { player.loadSaved(); downloads.load() } }
+        .task(id: "\(store.sourceID)-\(store.isMerged ? store.revision : 0)") { ReadingList.shared.reload(); EbookLibrary.shared.reload(); books = []; series = []; loading = true; await load() }
         .onChange(of: phase) {
             if phase == .active {
                 player.refresh()
@@ -812,6 +813,12 @@ func clock(_ s: Double) -> String {
 // so playback and downloads in progress stop first.
 @MainActor func switchLibrary(to s: Source, store: LibraryStore, player: Player, downloads: Downloads) {
     guard s.id != store.sourceID else { return }
+    if store.isMerged || store.sources.count > 1 {
+        if !store.isMerged { player.stop(); downloads.stopAll() }
+        store.mergeIfNeeded()
+        player.loadSaved(); downloads.load()
+        return
+    }
     let newServer = s.server != store.server.serverID
     if newServer { player.stop(); downloads.stopAll() }
     store.use(s)

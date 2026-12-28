@@ -42,6 +42,35 @@ import Observation
         plex.addressChanged = { [weak self] id, base, token in self?.moved(id, to: base, token: token) }
         let saved = UserDefaults.standard.string(forKey: "serverKind").flatMap(ServerKind.init) ?? .plex
         server = implementation(for: saved)
+        mergeIfNeeded()
+    }
+    // With more than one library, everything goes through MergedServer. Once on, it stays on,
+    // because progress and downloads now live there.
+    var isMerged: Bool { server is MergedServer }
+    func mergeIfNeeded() {
+        guard sources.count > 1 || UserDefaults.standard.bool(forKey: "merged") else { return }
+        UserDefaults.standard.set(true, forKey: "merged")
+        MergedMigration.run(sources)
+        UserDefaults.standard.set("all", forKey: "activeServer")
+        Scope.server = "all"
+        if let merged = server as? MergedServer { merged.reset() } else { server = MergedServer(self) }
+        skippedMatches = UserDefaults.standard.stringArray(forKey: Scope.key("skippedMatches")) ?? []
+        revision += 1
+    }
+    // A server instance for one library that leaves the app-wide settings alone.
+    func detached(_ s: Source) -> any BookServer {
+        switch s.kind ?? .plex {
+        case .plex:
+            let p = PlexServer()
+            p.detached = true
+            p.use(s)
+            p.addressChanged = { [weak self] id, base, token in self?.moved(id, to: base, token: token) }
+            return p
+        case .audiobookshelf:
+            let a = AudiobookshelfServer(); a.detached = true; a.use(s); return a
+        case .storyteller:
+            let t = StorytellerServer(); t.detached = true; t.use(s); return t
+        }
     }
     // The one place that decides which API to use.
     private func implementation(for kind: ServerKind) -> any BookServer {
@@ -64,6 +93,7 @@ import Observation
         UserDefaults.standard.set(server.kind.rawValue, forKey: "serverKind")
         UserDefaults.standard.set(server.serverID, forKey: "activeServer")
         remember(title: l.title)
+        mergeIfNeeded()
     }
     // Saves (or refreshes) the library in use in the list of added libraries.
     func remember(title: String? = nil) {
@@ -79,6 +109,7 @@ import Observation
         UserDefaults.standard.set(s.server, forKey: "activeServer")
         skippedMatches = UserDefaults.standard.stringArray(forKey: Scope.key("skippedMatches")) ?? []
         known = [:]; searchText = [:]; collected = []; collectionBooks = []; collectionNames = []; collectionKeys = []; suggestions = []; authorNames = [:]; languages = [:]
+        mergeIfNeeded()
     }
     // Adds (or refreshes) an Audiobookshelf library after signing in. The caller switches to it.
     func add(_ library: Library, onAudiobookshelf id: String) -> Source? {
@@ -98,7 +129,7 @@ import Observation
         storyteller.signOut()
         server = plex
         sources = []
-        ["serverKind", "activeServer"].forEach { UserDefaults.standard.removeObject(forKey: $0) }
+        ["serverKind", "activeServer", "merged", "mergedTags", "mergedDone"].forEach { UserDefaults.standard.removeObject(forKey: $0) }
     }
 
     // Authors as the server has them (before any changes made only in Shelf), by name.

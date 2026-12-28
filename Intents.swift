@@ -5,8 +5,8 @@ import SwiftUI
 // while Shelf isn't open (Siri starts it in the background) uses the very same ones the app does when it opens.
 @MainActor enum Services {
     static let store = LibraryStore()
-    static let player = Player()
-    static let downloads = Downloads()
+    static let player: Player = { _ = store; return Player() }()
+    static let downloads: Downloads = { _ = store; return Downloads() }()
 
     static func book(_ id: String) -> Item? {
         store.known[id] ?? downloads.saved[id]?.book ?? player.marks[id]?.book

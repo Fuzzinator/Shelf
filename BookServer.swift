@@ -61,6 +61,7 @@ struct PlaybackUpdate {
 
     // What this kind of server can do
     var canMakeSmallCopies: Bool { get }    // convert files for smaller downloads
+    func canShrink(_ id: String) -> Bool     // the same, for one book
     var canLockDetails: Bool { get }        // lock edited details against the server's own matching
     var hasCollectionCovers: Bool { get }
 
@@ -129,6 +130,7 @@ extension BookServer {
 extension BookServer {
     var foldersPath: String? { nil }
     var canMakeSmallCopies: Bool { false }
+    func canShrink(_ id: String) -> Bool { canMakeSmallCopies }
     var canLockDetails: Bool { false }
     var syncsReadingList: Bool { false }
     func readingList() async throws -> [String] { [] }

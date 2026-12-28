@@ -22,9 +22,12 @@ import Observation
         var username: String
         var name: String
     }
-    private(set) var accounts: [String: Account] = UserDefaults.standard.data(forKey: "stAccounts")
-        .flatMap { try? JSONDecoder().decode([String: Account].self, from: $0) } ?? [:] {
-        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(accounts), forKey: "stAccounts") }
+    @ObservationIgnored var detached = false
+    private static var shared: [String: Account] = UserDefaults.standard.data(forKey: "stAccounts")
+        .flatMap { try? JSONDecoder().decode([String: Account].self, from: $0) } ?? [:]
+    private(set) var accounts: [String: Account] {
+        get { Self.shared }
+        set { Self.shared = newValue; UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: "stAccounts") }
     }
     private(set) var serverID = UserDefaults.standard.string(forKey: "stServer") ?? ""
     private(set) var libraryID = UserDefaults.standard.string(forKey: "stLibrary") ?? ""
@@ -36,7 +39,7 @@ import Observation
     @ObservationIgnored private var cached: (date: Date, books: [[String: Any]])?
     @ObservationIgnored private var chapterList: [String: [(title: String, start: Double)]] = [:]   // single-file books
     @ObservationIgnored private var naming: [String: Task<String?, Never>] = [:]
-    @ObservationIgnored private var renewing: [String: Task<Void, Error>] = [:]
+    private static var renewing: [String: Task<Void, Error>] = [:]
 
     init() { setCookie() }
 
@@ -82,6 +85,7 @@ import Observation
 
     func use(_ s: Source) {
         serverID = s.server; libraryID = s.library
+        if detached { setCookie(); return }
         UserDefaults.standard.set(serverID, forKey: "stServer")
         UserDefaults.standard.set(libraryID, forKey: "stLibrary")
         Scope.server = Scope.name(for: serverID)
@@ -116,7 +120,7 @@ import Observation
         accounts[id].map { $0.issued.addingTimeInterval(Self.lifetime - 120) < Date() } ?? false
     }
     private func renew(_ id: String) async throws {
-        if let running = renewing[id] { return try await running.value }
+        if let running = Self.renewing[id] { return try await running.value }
         let task = Task { @MainActor in
             guard let a = self.accounts[id], let password = Keychain.get("storyteller-\(id)") else { throw ServerError(status: 401) }
             let token = try await Self.token(a.base, a.username, password)
@@ -124,8 +128,8 @@ import Observation
             self.accounts[id]?.issued = Date()
             self.setCookie(for: id)
         }
-        renewing[id] = task
-        defer { renewing[id] = nil }
+        Self.renewing[id] = task
+        defer { Self.renewing[id] = nil }
         try await task.value
     }
     private func setCookie(for id: String? = nil) {

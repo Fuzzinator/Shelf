@@ -29,6 +29,7 @@ struct Server: Decodable, Identifiable {
 }
 @MainActor @Observable final class PlexServer: BookServer {
     let kind = ServerKind.plex
+    @ObservationIgnored var detached = false   // one library inside MergedServer: saves nothing app-wide
     let canMakeSmallCopies = true
     let canLockDetails = true
     let hasCollectionCovers = true
@@ -168,14 +169,16 @@ struct Server: Decodable, Identifiable {
     func connect(_ s: Server) async throws {
         let (u, t) = try await reach(s)
         base = u; token = t; server = s.id
-        UserDefaults.standard.set(s.id, forKey: "server")
-        UserDefaults.standard.set(s.name, forKey: "serverName")
         isOwner = s.owned == true
-        UserDefaults.standard.set(isOwner, forKey: "owner")
-        UserDefaults.standard.set(u, forKey: "base")
-        UserDefaults.standard.set(t, forKey: "token")
-        Scope.server = Scope.name(for: s.id)
-        UserDefaults.standard.set(s.id, forKey: "activeServer")
+        if !detached {
+            UserDefaults.standard.set(s.id, forKey: "server")
+            UserDefaults.standard.set(s.name, forKey: "serverName")
+            UserDefaults.standard.set(isOwner, forKey: "owner")
+            UserDefaults.standard.set(u, forKey: "base")
+            UserDefaults.standard.set(t, forKey: "token")
+            Scope.server = Scope.name(for: s.id)
+            UserDefaults.standard.set(s.id, forKey: "activeServer")
+        }
         // Saved addresses need to follow, since the server's address differs at home and away.
         addressChanged?(s.id, u, t)
     }
@@ -243,16 +246,18 @@ struct Server: Decodable, Identifiable {
     }
     func use(_ s: Source) {
         base = s.base; token = s.token; library = s.library; server = s.server; isOwner = s.owned
+        lastGood = .distantPast
+        if detached { return }
         let d = UserDefaults.standard
         d.set(s.base, forKey: "base"); d.set(s.token, forKey: "token"); d.set(s.library, forKey: "library")
         d.set(s.server, forKey: "server"); d.set(s.serverName, forKey: "serverName"); d.set(s.owned, forKey: "owner")
         Scope.server = Scope.name(for: s.server)
-        lastGood = .distantPast
     }
     // Picks up whether you own this server, and its current name.
     func refreshAccount() async {
         guard let s = try? await servers().first(where: { $0.id == server }) else { return }
         isOwner = s.owned == true
+        if detached { return }
         UserDefaults.standard.set(isOwner, forKey: "owner")
         UserDefaults.standard.set(s.name, forKey: "serverName")
     }

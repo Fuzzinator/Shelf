@@ -8,7 +8,7 @@ import Foundation
 //                    (downloads are named after it); file: its path, if known
 
 struct Item: Codable, Identifiable, Hashable {
-    let ratingKey: String
+    var ratingKey: String
     var title: String
     var parentTitle, thumb, summary: String?
     var parentRatingKey: String?   // the author's entry in Plex
@@ -51,7 +51,8 @@ struct Source: Codable, Identifiable, Hashable {
 }
 // One row of a collection or folder listing. Folders have no ratingKey.
 struct Node: Decodable, Identifiable {
-    let key, title: String
+    var key: String
+    let title: String
     var ratingKey, type, parentTitle, parentRatingKey, thumb: String?
     var duration, childCount: Int?
     var Media: [Item.Medium]?
