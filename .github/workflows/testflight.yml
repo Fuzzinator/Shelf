@@ -1,0 +1,48 @@
+name: TestFlight
+# Run by hand from the Actions tab. Setup steps are in TESTFLIGHT.md.
+on: workflow_dispatch
+jobs:
+  upload:
+    runs-on: macos-26
+    env:
+      KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Write the App Store Connect key
+        env:
+          KEY: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          mkdir -p ~/.appstoreconnect/private_keys
+          printf '%s\n' "$KEY" > ~/.appstoreconnect/private_keys/AuthKey_$KEY_ID.p8
+      - run: brew install xcodegen && xcodegen
+      - name: Archive
+        run: >
+          xcodebuild archive -project Talehold.xcodeproj -scheme Talehold -configuration Release
+          -destination generic/platform=iOS -archivePath build/Talehold.xcarchive
+          CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION=${{ github.run_number }}
+      - name: Sign for the App Store
+        run: |
+          cat > build/export.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>export</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>teamID</key><string>$TEAM_ID</string>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict></plist>
+          EOF
+          xcodebuild -exportArchive -archivePath build/Talehold.xcarchive -exportPath build/export \
+            -exportOptionsPlist build/export.plist -allowProvisioningUpdates \
+            -authenticationKeyPath ~/.appstoreconnect/private_keys/AuthKey_$KEY_ID.p8 \
+            -authenticationKeyID $KEY_ID -authenticationKeyIssuerID $ISSUER_ID
+      - name: Check the app group survived signing
+        run: |
+          unzip -q build/export/Talehold.ipa -d build/check
+          for b in build/check/Payload/Talehold.app build/check/Payload/Talehold.app/PlugIns/TaleholdWidgets.appex; do
+            codesign -d --entitlements - "$b" | grep -q group.com.3pupperstudios.Talehold || { echo "App group missing from $b"; exit 1; }
+          done
+      - name: Upload
+        run: xcrun altool --upload-app -f build/export/Talehold.ipa -t ios --apiKey $KEY_ID --apiIssuer $ISSUER_ID

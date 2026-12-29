@@ -62,7 +62,7 @@ enum SharedStore {
             let ours = { (name: String) in name.localizedCaseInsensitiveContains("talehold") }
             found = groups.filter(ours) + groups.filter { !ours($0) }
         }
-        return found + ["group.com.example.Talehold"]
+        return found + ["group.com.3pupperstudios.Talehold"]
     }
 }
 

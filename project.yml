@@ -1,6 +1,6 @@
 name: Talehold
 options:
-  bundleIdPrefix: com.example
+  bundleIdPrefix: com.3pupperstudios
 targets:
   Talehold:
     type: application
@@ -14,12 +14,14 @@ targets:
       - path: Reader
       - path: Assets.xcassets
       - path: Icons.xcassets
+      - path: PrivacyInfo.xcprivacy
     dependencies:
       - target: TaleholdWidgets
     settings:
       ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
       ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: "YES"   # lets Appearance switch icons
       SWIFT_VERSION: "5.0"
+      CURRENT_PROJECT_VERSION: "1"   # the TestFlight workflow overrides this
       TARGETED_DEVICE_FAMILY: "1,2"
       CODE_SIGN_ENTITLEMENTS: Talehold.entitlements
       ENABLE_USER_SCRIPT_SANDBOXING: "NO"
@@ -38,6 +40,9 @@ targets:
     info:
       path: Info.plist
       properties:
+        CFBundleDisplayName: Talehold
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ITSAppUsesNonExemptEncryption: false   # only HTTPS and Apple's own encryption
         UILaunchScreen: {}
         NSLocalNetworkUsageDescription: Talehold connects to the audiobook server on your network.
         NSAppTransportSecurity:
@@ -58,8 +63,9 @@ targets:
         excludes: ["Info.plist"]
       - path: Shared
     settings:
-      PRODUCT_BUNDLE_IDENTIFIER: com.example.Talehold.widgets
+      PRODUCT_BUNDLE_IDENTIFIER: com.3pupperstudios.Talehold.widgets
       SWIFT_VERSION: "5.0"
+      CURRENT_PROJECT_VERSION: "1"   # the TestFlight workflow overrides this
       TARGETED_DEVICE_FAMILY: "1,2"
       CODE_SIGN_ENTITLEMENTS: Talehold.entitlements
       SKIP_INSTALL: "YES"
@@ -67,6 +73,7 @@ targets:
       path: Widgets/Info.plist
       properties:
         CFBundleDisplayName: Talehold
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleShortVersionString: "1.1"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension

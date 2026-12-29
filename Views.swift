@@ -219,18 +219,15 @@ struct LibraryView: View {
         }
         .navigationSplitViewStyle(.balanced)
     }
-    private var screens: some View {
+    var body: some View {
         Group { if sizeClass == .regular { sidebar } else { tabs } }
         .id(store.sourceID)   // a different library starts every tab fresh
         // Collections and Stats aren't in Simple view, so don't stay on a tab that just went away.
         .onChange(of: simple) { if simple && (tab == 2 || tab == 4) { tab = 0 } }
         .onAppear { player.refresh() }
         .alert(player.notice ?? "", isPresented: Binding(get: { player.notice != nil }, set: { if !$0 { player.notice = nil } })) {}
-        .onChange(of: store.mergeCount) { reloadSaved() }
-        .task(id: store.reloadKey) { await startOver() }
-    }
-    private var refreshing: some View {
-        screens
+        .onChange(of: store.revision) { if store.isMerged { player.loadSaved(); downloads.load() } }
+        .task(id: "\(store.sourceID)-\(store.isMerged ? store.revision : 0)") { ReadingList.shared.reload(); EbookLibrary.shared.reload(); books = []; series = []; loading = true; await load() }
         .onChange(of: phase) {
             if phase == .active {
                 player.refresh()
@@ -251,22 +248,28 @@ struct LibraryView: View {
             Button("Cancel", role: .cancel) {}
         } message: { Text("Are you sure you want to delete the download of \($0.title)? This cannot be undone.") }
         .onChange(of: store.revision) { Task { await load() } }
-    }
-    private var watchingNetwork: some View {
-        refreshing
         .onChange(of: Net.shared.generation) {
             // A different network means a different address for your server.
             store.server.stale()
             Task { await store.server.validate() }
         }
-        .onChange(of: Net.shared.online) { _, online in connectionChanged(online) }
+        .onChange(of: Net.shared.online) { _, online in
+            if online {
+                asked = false
+                if offline && Prefs.d.bool(forKey: "offlineFromPrompt") { askOnline = true }
+                else if !offline && store.known.isEmpty { Task { await load() } }
+            } else {
+                // Wait a moment, so a brief blip while switching networks doesn't ask.
+                Task {
+                    try? await Task.sleep(for: .seconds(2))
+                    if !Net.shared.online { offerOffline() }
+                }
+            }
+        }
         .onChange(of: offline) {
             if !offline { Prefs.d.set(false, forKey: "offlineFromPrompt") }
             Task { await load() }
         }
-    }
-    var body: some View {
-        watchingNetwork
         .alert("You’re offline", isPresented: $askOffline) {
             Button("Turn On Offline Mode") { Prefs.d.set(true, forKey: "offlineFromPrompt"); offline = true }
             Button("Not Now", role: .cancel) {}
@@ -279,31 +282,6 @@ struct LibraryView: View {
         } message: {
             Text("Turn off offline mode to see your whole library and sync your listening progress?")
         }
-    }
-    private func connectionChanged(_ online: Bool) {
-        if online {
-            asked = false
-            if offline && Prefs.d.bool(forKey: "offlineFromPrompt") { askOnline = true }
-            else if !offline && store.known.isEmpty { Task { await load() } }
-        } else {
-            // Wait a moment, so a brief blip while switching networks doesn't ask.
-            Task {
-                try? await Task.sleep(for: .seconds(2))
-                if !Net.shared.online { offerOffline() }
-            }
-        }
-    }
-    private func reloadSaved() {
-        player.loadSaved()
-        downloads.load()
-    }
-    private func startOver() async {
-        ReadingList.shared.reload()
-        EbookLibrary.shared.reload()
-        books = []
-        series = []
-        loading = true
-        await load()
     }
     // Settings › Automatic Library Refresh: reloads the library when it was last loaded a while ago.
     private func refreshIfDue() {

@@ -47,8 +47,6 @@ import Observation
     // With more than one library, everything goes through MergedServer. Once on, it stays on,
     // because progress and downloads now live there.
     var isMerged: Bool { server is MergedServer }
-    private(set) var mergeCount = 0   // goes up when the set of merged libraries changes
-    var reloadKey: String { sourceID + "-" + String(mergeCount) }   // screens start over when this changes
     func mergeIfNeeded() {
         guard sources.count > 1 || UserDefaults.standard.bool(forKey: "merged") else { return }
         UserDefaults.standard.set(true, forKey: "merged")
@@ -57,7 +55,6 @@ import Observation
         Scope.server = "all"
         if let merged = server as? MergedServer { merged.reset() } else { server = MergedServer(self) }
         skippedMatches = UserDefaults.standard.stringArray(forKey: Scope.key("skippedMatches")) ?? []
-        mergeCount += 1
         revision += 1
     }
     // A server instance for one library that leaves the app-wide settings alone.
