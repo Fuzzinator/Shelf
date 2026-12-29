@@ -9,16 +9,16 @@ enum IssueReport {
     static var versionText: String {
         let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
         let b = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
-        return "Shelf \(v) (\(b))"
+        return "Talehold \(v) (\(b))"
     }
     static var subject: String {
         let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
-        return "Shelf issue report (v\(v))"
+        return "Talehold issue report (v\(v))"
     }
     // What the email starts with. `attached`: the log goes with it. Otherwise the latest problems are written into it.
     @MainActor static func body(attached: Bool) -> String {
         var text = "What happened, and what did you expect to happen?\n\n\n\n"
-        text += "──────────\nAdded by Shelf. Please leave this in.\n\(Log.summary())\n"
+        text += "──────────\nAdded by Talehold. Please leave this in.\n\(Log.summary())\n"
         if attached {
             text += "\nThe log is attached."
         } else {
@@ -44,7 +44,7 @@ enum IssueReport {
             mail.setToRecipients([IssueReport.address])
             mail.setSubject(IssueReport.subject)
             mail.setMessageBody(IssueReport.body(attached: data != nil), isHTML: false)
-            if let data { mail.addAttachmentData(data, mimeType: "text/plain", fileName: "Shelf-log.txt") }
+            if let data { mail.addAttachmentData(data, mimeType: "text/plain", fileName: "Talehold-log.txt") }
             top.present(mail, animated: true)
             return
         }
@@ -107,8 +107,8 @@ final class MailDelegate: NSObject, MFMailComposeViewControllerDelegate {
 
 // "Encountered Critical Error. Send report to developer?"
 //
-// Raised by `Log.critical`: a crash iOS tells us about, a session that ended while Shelf was on screen, or a
-// failure the app can't recover from. It waits until Shelf is open and nothing else is being asked, and it asks
+// Raised by `Log.critical`: a crash iOS tells us about, a session that ended while Talehold was on screen, or a
+// failure the app can't recover from. It waits until Talehold is open and nothing else is being asked, and it asks
 // at most once every six hours, so a problem that keeps happening doesn't turn into a pop-up on every launch.
 // Everything that happens in between is still in the log, and goes out with the next report.
 @MainActor enum CriticalPrompt {

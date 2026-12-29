@@ -48,7 +48,7 @@ import Observation
     // Signs in without switching to the server, so adding one doesn't disturb what's playing.
     func signIn(address: String, username: String, password: String) async throws -> (serverID: String, libraries: [Library]) {
         var typed = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !typed.contains("://") { typed = AudiobookshelfServer.address(typed)?.absoluteString ?? typed }
+        if !typed.contains("://") { typed = AudiobooktaleholdServer.address(typed)?.absoluteString ?? typed }
         guard let base = StorytellerClient.baseURL(typed) else { throw TitleError(errorDescription: "That doesn’t look like a server address.") }
         let token: String
         do { token = try await Self.token(base, username, password) }
@@ -453,7 +453,7 @@ import Observation
         do {
             try await call("api/v3/books/\(book)/progress?format=audiobook", method: "POST", body: [
                 "modified": Self.isoDate.string(from: date),
-                "device": ["id": base.absoluteString, "name": "Shelf"],
+                "device": ["id": base.absoluteString, "name": "Talehold"],
                 "progression": fraction,
                 "references": ["\(file)#t=\(time)"]])
         } catch let e as ServerError where e.status == 409 {

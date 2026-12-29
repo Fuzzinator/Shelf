@@ -1,6 +1,6 @@
 import SwiftUI
 
-// Series that Shelf finds in the library, offered as Plex collections.
+// Series that Talehold finds in the library, offered as Plex collections.
 //
 // Every book is looked at through several names: its Plex title, its file name (for single-file books)
 // and the folders above it. Each number in a name ("01", "Book 2", "Vol. III", "#4", "Book One") is read

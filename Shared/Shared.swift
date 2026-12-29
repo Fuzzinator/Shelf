@@ -58,15 +58,15 @@ enum SharedStore {
            let plist = try? PropertyListSerialization.propertyList(from: data.subdata(in: start.lowerBound..<end.upperBound), format: nil) as? [String: Any],
            let entitlements = plist["Entitlements"] as? [String: Any],
            let groups = entitlements["com.apple.security.application-groups"] as? [String] {
-            // Shelf's own group first, however it was renamed.
-            let ours = { (name: String) in name.localizedCaseInsensitiveContains("shelf") }
+            // Talehold's own group first, however it was renamed.
+            let ours = { (name: String) in name.localizedCaseInsensitiveContains("talehold") }
             found = groups.filter(ours) + groups.filter { !ours($0) }
         }
-        return found + ["group.com.example.Shelf"]
+        return found + ["group.com.example.Talehold"]
     }
 }
 
-func shelfColor(_ rgb: [Double]) -> Color {
+func taleholdColor(_ rgb: [Double]) -> Color {
     rgb.count == 3 ? Color(red: rgb[0], green: rgb[1], blue: rgb[2]) : .accentColor
 }
 

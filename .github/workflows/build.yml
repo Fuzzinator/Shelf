@@ -6,9 +6,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: brew install xcodegen && xcodegen
-      - run: xcodebuild -project Shelf.xcodeproj -scheme Shelf -configuration Release -sdk iphoneos -destination generic/platform=iOS -derivedDataPath build CODE_SIGNING_ALLOWED=NO
-      - run: mkdir Payload && cp -R build/Build/Products/Release-iphoneos/Shelf.app Payload/ && zip -r Shelf.ipa Payload
+      - run: xcodebuild -project Talehold.xcodeproj -scheme Talehold -configuration Release -sdk iphoneos -destination generic/platform=iOS -derivedDataPath build CODE_SIGNING_ALLOWED=NO
+      - run: mkdir Payload && cp -R build/Build/Products/Release-iphoneos/Talehold.app Payload/ && zip -r Talehold.ipa Payload
       - uses: actions/upload-artifact@v4
         with:
-          name: Shelf
-          path: Shelf.ipa
+          name: Talehold
+          path: Talehold.ipa

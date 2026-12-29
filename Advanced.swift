@@ -19,7 +19,7 @@ struct AdvancedSettings: View {
                 Button { store.revision += 1 } label: { SettingLabel("Refresh library", symbol: "arrow.clockwise", color: .gray) }
                     .foregroundStyle(.primary).disabled(offline)
             } header: { Text("Library") } footer: {
-                Text("When on, Shelf occasionally checks your server for new books while it’s open, and when you come back to it. Refresh library does it right now.")
+                Text("When on, Talehold occasionally checks your server for new books while it’s open, and when you come back to it. Refresh library does it right now.")
             }
             if store.isOwner {
                 Section {
@@ -36,7 +36,7 @@ struct AdvancedSettings: View {
             }
             Section {
                 NavigationLink { StorageSettings() } label: { SettingLabel("Storage", symbol: "internaldrive.fill", color: .gray) }
-            } footer: { Text("What takes up room on this iPhone, and clearing the parts Shelf can rebuild.") }
+            } footer: { Text("What takes up room on this iPhone, and clearing the parts Talehold can rebuild.") }
             Section {
                 Toggle(isOn: $askReport) { SettingLabel("Ask to report critical errors", symbol: "exclamationmark.triangle.fill", color: .red) }
                 Toggle(isOn: $detailed) { SettingLabel("Detailed logging", symbol: "text.append", color: .indigo) }
@@ -49,7 +49,7 @@ struct AdvancedSettings: View {
                     HStack { Text("Clear logs"); Spacer(); Text(size.formatted(.byteCount(style: .file))).foregroundStyle(.secondary) }
                 }
             } header: { Text("Diagnostics") } footer: {
-                Text("Shelf keeps a log of what it’s doing and what went wrong, on this iPhone only. Each day starts a fresh log, and yesterday’s is kept until the next day. It’s never sent anywhere unless you export it or report an issue. If Shelf hits an error it can’t recover from, it can ask whether to send a report. Passwords, sign-in tokens and server addresses are removed, and books are noted by number, not title. Detailed logging also records each request Shelf makes, and makes the log fill up faster. Turn it on only if you’re chasing a problem.")
+                Text("Talehold keeps a log of what it’s doing and what went wrong, on this iPhone only. Each day starts a fresh log, and yesterday’s is kept until the next day. It’s never sent anywhere unless you export it or report an issue. If Talehold hits an error it can’t recover from, it can ask whether to send a report. Passwords, sign-in tokens and server addresses are removed, and books are noted by number, not title. Detailed logging also records each request Talehold makes, and makes the log fill up faster. Turn it on only if you’re chasing a problem.")
             }
         }
         .navigationTitle("Advanced").navigationBarTitleDisplayMode(.inline)

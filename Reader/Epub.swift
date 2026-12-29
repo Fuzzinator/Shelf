@@ -43,7 +43,7 @@ final class EpubArchive: EbookFiles {
 
     func has(_ path: String) -> Bool { entries[path] != nil }
 
-    // Narrated books carry their audio inside. It can be hundreds of megabytes, and Shelf plays your own copy.
+    // Narrated books carry their audio inside. It can be hundreds of megabytes, and Talehold plays your own copy.
     static func isAudio(_ path: String) -> Bool {
         ["mp3", "m4a", "m4b", "aac", "ogg", "opus", "wav", "flac", "mp4"].contains((path as NSString).pathExtension.lowercased())
     }

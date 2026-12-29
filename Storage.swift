@@ -91,7 +91,7 @@ struct StorageView: View {
                     }.accentRefresh()
                 }
             } header: { Text("Automatic") } footer: {
-                Text("When the phone is running low, finished books are removed, the ones you listened to longest ago first, never the one you’re playing. It checks when you open Shelf and before each download.")
+                Text("When the phone is running low, finished books are removed, the ones you listened to longest ago first, never the one you’re playing. It checks when you open Talehold and before each download.")
             }
             Section {
                 Button { confirmFinished = true } label: {
@@ -173,7 +173,7 @@ struct StorageView: View {
                 }
             }.frame(height: 12)
             HStack(spacing: 14) {
-                legend(.accentColor, "Shelf")
+                legend(.accentColor, "Talehold")
                 legend(Color.secondary.opacity(0.5), "Everything else")
                 legend(Color.secondary.opacity(0.15), "Free")
             }.font(.caption).foregroundStyle(.secondary)

@@ -1,6 +1,6 @@
 import SwiftUI
 
-@main struct ShelfApp: App {
+@main struct TaleholdApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     // Shared with Siri and Shortcuts, which can start playback before the app has opened.
     @State private var store = Services.store
@@ -10,7 +10,7 @@ import SwiftUI
     init() {
         // Keep cover art on the phone instead of fetching it again each time a screen appears.
         URLCache.shared = URLCache(memoryCapacity: 50_000_000, diskCapacity: 300_000_000)
-        // Set up here because a widget button can launch Shelf in the background, with no screens.
+        // Set up here because a widget button can launch Talehold in the background, with no screens.
         MainActor.assumeIsolated { Log.start(); WidgetSync.connect() }
     }
     @AppStorage("accent") private var accent = "Plum"
@@ -67,7 +67,7 @@ struct SetupView: View {
                 }
                 if libraries.isEmpty {
                     Section {
-                        NavigationLink("Sign in to Audiobookshelf") { AudiobookshelfSignIn() }
+                        NavigationLink("Sign in to Audiobooktalehold") { AudiobooktaleholdSignIn() }
                         NavigationLink("Sign in to Storyteller") { StorytellerSignIn() }
                     }
                 }
@@ -75,7 +75,7 @@ struct SetupView: View {
                 if let error { Text(error).foregroundStyle(.red) }
                 if plex.accountToken != nil { Button("Sign out", role: .destructive) { store.signOut() } }
             }
-            .navigationTitle("Shelf")
+            .navigationTitle("Talehold")
             .task { if plex.accountToken != nil { run { servers = try await plex.servers() } } }
         }
     }
@@ -194,7 +194,7 @@ struct LibraryView: View {
                     Label("Settings", systemImage: "gearshape").tag(3)
                 }
             }
-            .navigationTitle("Shelf")
+            .navigationTitle("Talehold")
             .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 300)
             .safeAreaInset(edge: .bottom) { SidebarPlayer() }
         } detail: {
@@ -239,7 +239,7 @@ struct LibraryView: View {
                 refreshIfDue()
             }
         }
-        // While Shelf stays open, look for new books now and then.
+        // While Talehold stays open, look for new books now and then.
         .task(id: autoRefresh) {
             while autoRefresh && !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(15 * 60))
@@ -271,7 +271,7 @@ struct LibraryView: View {
             Button("Turn On Offline Mode") { Prefs.d.set(true, forKey: "offlineFromPrompt"); offline = true }
             Button("Not Now", role: .cancel) {}
         } message: {
-            Text("Shelf can’t reach the internet or your server. Offline mode shows your downloaded books and stops trying to connect. You can change it any time in Settings.")
+            Text("Talehold can’t reach the internet or your server. Offline mode shows your downloaded books and stops trying to connect. You can change it any time in Settings.")
         }
         .alert("You’re back online", isPresented: $askOnline) {
             Button("Turn Off Offline Mode") { offline = false }
@@ -342,9 +342,9 @@ struct LibraryView: View {
                 player.update(store.known)
             }
             publish()
-            // So Siri can find books by name, even before Shelf has loaded the library.
+            // So Siri can find books by name, even before Talehold has loaded the library.
             Catalog.save(books, source: store.sourceID)
-            ShelfShortcuts.updateAppShortcutParameters()
+            TaleholdShortcuts.updateAppShortcutParameters()
             downloads.resume(server: store.server)
             downloads.update(store.known, server: store.server)
             loading = false
@@ -352,7 +352,7 @@ struct LibraryView: View {
             // Low data mode keeps the one it already has.
             if !Mode.lowData, let fresh = try? await store.freshPaths() { paths = fresh; publish() }
         } catch {
-            // A reply the app can't read means the server and Shelf disagree about the format; that's a bug, not a bad connection.
+            // A reply the app can't read means the server and Talehold disagree about the format; that's a bug, not a bad connection.
             if error is DecodingError { Log.critical(.library, "Couldn’t read the library the server sent: \(error)") }
             else { Log.error(.library, "Loading the library failed: \(Log.describe(error))") }
             if !offline && !offerOffline() { player.notice = "Can’t reach your server. Downloaded books still play." }
@@ -885,7 +885,7 @@ struct AddSourceView: View {
             List {
                 if picked == nil {
                     Section {
-                        NavigationLink("Audiobookshelf server") { AudiobookshelfSignIn { dismiss() } }
+                        NavigationLink("Audiobooktalehold server") { AudiobooktaleholdSignIn { dismiss() } }
                         NavigationLink("Storyteller server") { StorytellerSignIn { dismiss() } }
                         NavigationLink("Storyteller, for ebooks only") {
                             OPDSServerEditor(server: { var s = OPDSServer(); s.kind = .storyteller; return s }())
@@ -988,7 +988,7 @@ struct OfflineBanner: View {
                 Button("Turn Off Offline Mode") { offline = false }
                 Button("Stay Offline", role: .cancel) {}
             } message: {
-                Text("Shelf will reconnect to your server, show your whole library and sync your listening progress.")
+                Text("Talehold will reconnect to your server, show your whole library and sync your listening progress.")
             }
         }
     }

@@ -51,7 +51,7 @@ struct ReadAlongSource {
     private var timeline: [(t: Double, page: Int, fragment: String)] = []
     private var user: [Anchor]
     private(set) var lead = 0.0              // seconds of introduction before the audio gets to the text, as set by you
-    private(set) var autoLead = 0.0          // the same, when Shelf worked it out itself
+    private(set) var autoLead = 0.0          // the same, when Talehold worked it out itself
     // Where the book's own text begins in the audio: what you set, or else what was worked out.
     var introEnd: Double { lead != 0 ? lead : autoLead }
 

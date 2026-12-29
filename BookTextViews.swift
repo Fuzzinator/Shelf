@@ -25,7 +25,7 @@ struct BookSearchView: View {
                 }
                 if let index, !hits.isEmpty, (!index.exact || index.partial) {
                     VStack(alignment: .leading, spacing: 4) {
-                        if index.partial { Text("Only the part of the book Shelf has written out so far can be searched.") }
+                        if index.partial { Text("Only the part of the book Talehold has written out so far can be searched.") }
                         if !index.exact { Text("Where it plays from is worked out from the ebook, so it can land a little early or late.") }
                     }.font(.footnote).foregroundStyle(.secondary).listRowSeparator(.hidden)
                 }
@@ -137,7 +137,7 @@ struct WhereWasIView: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("Tap a paragraph to listen from its start.")
                                 if !index.exact { Text("Your place is worked out from the ebook, so it can be a little out.") }
-                                if index.partial { Text("Shelf has only written out part of this book so far.") }
+                                if index.partial { Text("Talehold has only written out part of this book so far.") }
                             }
                         }
                     }
@@ -150,7 +150,7 @@ struct WhereWasIView: View {
                                            description: Text("This needs the book’s text, and a place you stopped at."))
                 } else if let at, let index, BookText.passage(before: at, in: index.sentences).isEmpty {
                     ContentUnavailableView("Nothing written out here yet", systemImage: "text.book.closed",
-                                           description: Text("Shelf hasn’t written out the text for the part you stopped at."))
+                                           description: Text("Talehold hasn’t written out the text for the part you stopped at."))
                 }
             }
             .navigationTitle("Where was I?").navigationBarTitleDisplayMode(.inline)

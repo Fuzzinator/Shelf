@@ -210,7 +210,7 @@ struct PDFBookView: View {
             VStack(spacing: 16) {
                 Image(systemName: "text.viewfinder").font(.system(size: 52)).foregroundStyle(.tint)
                 Text("This PDF is pictures of pages").font(.title2.bold())
-                Text("Your iPhone can try to read the text from them, so it can follow along with the audiobook. It can take a while for a long book, and some words may come out wrong. Keep Shelf open while it works.")
+                Text("Your iPhone can try to read the text from them, so it can follow along with the audiobook. It can take a while for a long book, and some words may come out wrong. Keep Talehold open while it works.")
                     .multilineTextAlignment(.center).foregroundStyle(.secondary)
                 if job != nil {
                     ProgressView(value: Double(done), total: Double(max(total, 1)))

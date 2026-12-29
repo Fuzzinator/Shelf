@@ -4,7 +4,7 @@ import NaturalLanguage
 import FoundationModels
 #endif
 
-// The words of a book with when each is said, from whatever Shelf has: text made from the audio (kept, or heard so far
+// The words of a book with when each is said, from whatever Talehold has: text made from the audio (kept, or heard so far
 // while listening), or an ebook. Search, bookmark quotes and "Where was I?" all work from this.
 
 // One sentence, and when it begins, in seconds into the book.
@@ -91,7 +91,7 @@ enum BookClock {
             if await Task.detached(priority: .userInitiated, operation: { PDFText.hasText(url) }).value == false { ebook = nil }
         }
         if let url = ebook {
-            let transcript = url.pathExtension.lowercased() == "shelftranscript"
+            let transcript = url.pathExtension.lowercased() == "taleholdtranscript"
             let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate?.timeIntervalSince1970 ?? 0
             let marks = Prefs.d.data(forKey: Scope.key("readAlongAnchors"))?.count ?? 0
             let leads = (Prefs.d.dictionary(forKey: Scope.key("readAlongLead")) ?? [:]).count

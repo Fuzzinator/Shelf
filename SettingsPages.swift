@@ -6,13 +6,13 @@ import WidgetKit
 // What Siri understands, and where to take it further in Shortcuts.
 struct SiriSettings: View {
     private let phrases: [(symbol: String, title: String, say: String)] = [
-        ("play.circle", "Resume listening", "“Resume Shelf”"),
-        ("book", "Play a book", "“Play Mistborn in Shelf”"),
-        ("pause.circle", "Pause", "“Pause Shelf”"),
-        ("moon.zzz", "Sleep timer", "“Set a sleep timer in Shelf”"),
-        ("gobackward.15", "Skip back", "“Skip back in Shelf”"),
-        ("goforward.30", "Skip forward", "“Skip forward in Shelf”"),
-        ("waveform", "What’s playing", "“What’s playing in Shelf”")
+        ("play.circle", "Resume listening", "“Resume Talehold”"),
+        ("book", "Play a book", "“Play Mistborn in Talehold”"),
+        ("pause.circle", "Pause", "“Pause Talehold”"),
+        ("moon.zzz", "Sleep timer", "“Set a sleep timer in Talehold”"),
+        ("gobackward.15", "Skip back", "“Skip back in Talehold”"),
+        ("goforward.30", "Skip forward", "“Skip forward in Talehold”"),
+        ("waveform", "What’s playing", "“What’s playing in Talehold”")
     ]
     var body: some View {
         Form {
@@ -27,7 +27,7 @@ struct SiriSettings: View {
                     }
                 }
             } header: { Text("Things you can say") } footer: {
-                Text("Say “Hey Siri” first. Siri finds books by name once Shelf has loaded your library.")
+                Text("Say “Hey Siri” first. Siri finds books by name once Talehold has loaded your library.")
             }
             Section {
                 ShortcutsLink()
@@ -63,7 +63,7 @@ struct WidgetSettings: View {
                 Section {
                     Button("Open iOS Settings") { if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) } }
                 } footer: {
-                    Text("Live Activities are off for Shelf, or this device doesn’t show them. You can turn them on under Settings › Shelf.")
+                    Text("Live Activities are off for Talehold, or this device doesn’t show them. You can turn them on under Settings › Talehold.")
                 }
             }
             Section {
@@ -75,7 +75,7 @@ struct WidgetSettings: View {
                      : "Widgets show your current book and recent books, with a play button.")
             }
             Section("Adding a widget") {
-                Label("Home Screen: touch and hold an empty spot, tap +, then choose Shelf.", systemImage: "iphone")
+                Label("Home Screen: touch and hold an empty spot, tap +, then choose Talehold.", systemImage: "iphone")
                 Label("Lock Screen: touch and hold it, tap Customize, then Add Widgets.", systemImage: "lock")
             }
         }

@@ -52,7 +52,7 @@ struct EditBook: View {
                     Button { author = a.name } label: { Label(a.name, systemImage: "person.crop.circle") }
                 }
             } header: { Text("Author") } footer: {
-                Text("Pick an existing author to move just this book to them on your server. A name it doesn’t have yet is saved in Shelf on this phone if the server won’t take it.")
+                Text("Pick an existing author to move just this book to them on your server. A name it doesn’t have yet is saved in Talehold on this phone if the server won’t take it.")
             }
             if store.isOwner { CoverEditor(id: book.id, thumb: original?.thumb ?? book.thumb) }
             Section("Narrators, separated by commas") { TextField("Narrator", text: $narrator) }
@@ -72,7 +72,7 @@ struct EditBook: View {
         .task {
             guard let i = try? await store.server.details(book.id) else { message = "Couldn’t load this book."; return }
             original = i; title = i.title
-            originalAuthor = store.renamed([i]).first?.parentTitle ?? ""   // as shown in Shelf, including any change made here
+            originalAuthor = store.renamed([i]).first?.parentTitle ?? ""   // as shown in Talehold, including any change made here
             author = originalAuthor; narrator = i.narrators; publisher = i.studio ?? ""; summary = i.summary ?? ""
             series = i.series.replacingOccurrences(of: "Series: ", with: "")
         }
@@ -87,7 +87,7 @@ struct EditBook: View {
         }.prefix(4))
     }
     // Moves this book to another author in Plex, and checks that it took. When Plex doesn't take it,
-    // the author is kept in Shelf on this phone instead, and the answer says so.
+    // the author is kept in Talehold on this phone instead, and the answer says so.
     private func moveToAuthor(_ name: String) async -> String? {
         let existing = store.authors.first { $0.name.compare(name, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame }
         var reason = ""
@@ -100,8 +100,8 @@ struct EditBook: View {
         } catch { reason = " (\(error.localizedDescription))" }
         store.setAuthor(book.id, name)
         return existing == nil
-            ? "\(store.server.kind.name) didn’t take a new author name\(reason), so “\(name)” is saved in Shelf on this phone. Pick an existing author to change it there."
-            : "\(store.server.kind.name) didn’t accept the author change\(reason), so “\(name)” is saved in Shelf on this phone."
+            ? "\(store.server.kind.name) didn’t take a new author name\(reason), so “\(name)” is saved in Talehold on this phone. Pick an existing author to change it there."
+            : "\(store.server.kind.name) didn’t accept the author change\(reason), so “\(name)” is saved in Talehold on this phone."
     }
     // Sends only what changed.
     private func save() {
@@ -116,7 +116,7 @@ struct EditBook: View {
         Task {
             var notes: [String] = []
             if newAuthor != originalAuthor {
-                // Blank, or Plex's own name again, just drops any change made only in Shelf.
+                // Blank, or Plex's own name again, just drops any change made only in Talehold.
                 if newAuthor.isEmpty || newAuthor == (o.parentTitle ?? "") { store.setAuthor(book.id, "") }
                 else if let note = await moveToAuthor(newAuthor) { notes.append(note) }
             }

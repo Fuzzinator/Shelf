@@ -135,7 +135,7 @@ struct TextReaderView: View {
     private func start() async {
         guard !loaded else { return }
         if font == "serif" { font = "publisher" }   // both are the serif face now
-        if let url, url.pathExtension.lowercased() == "shelftranscript" {
+        if let url, url.pathExtension.lowercased() == "taleholdtranscript" {
             kind = .transcript
             let found = await Task.detached(priority: .userInitiated) {
                 (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(TranscriptFile.self, from: $0) }

@@ -10,7 +10,7 @@ struct Failure: Identifiable { let book: Item; let tracks: [Item]; let message: 
     var active: [String: Item] = [:]     // downloads in progress
     var failed: [String: Failure] = [:]  // downloads that stopped
     private var jobs: [String: Task<Void, Never>] = [:]
-    // Downloads still to finish, kept on disk so they carry on after Shelf is closed or the phone restarts.
+    // Downloads still to finish, kept on disk so they carry on after Talehold is closed or the phone restarts.
     private struct Pending: Codable { let book: Item; let tracks: [Item]; let kbps: Int }
     private var pending: [String: Pending] = [:]
     static weak var current: Downloads?   // lets the player find saved track lists
@@ -32,7 +32,7 @@ struct Failure: Identifiable { let book: Item; let tracks: [Item]; let message: 
     init() {
         load()
         Downloads.current = self
-        _ = Fetcher.shared   // picks up downloads iOS kept going while Shelf was closed
+        _ = Fetcher.shared   // picks up downloads iOS kept going while Talehold was closed
         NotificationCenter.default.addObserver(forName: .bookFinished, object: nil, queue: .main) { [weak self] note in
             guard let id = note.object as? String else { return }
             MainActor.assumeIsolated {
@@ -154,7 +154,7 @@ struct Failure: Identifiable { let book: Item; let tracks: [Item]; let message: 
             .flatMap { try? JSONDecoder().decode([String: Pending].self, from: $0) } ?? [:]
         progress = [:]; active = [:]; failed = [:]
     }
-    // Carries on downloads that hadn't finished when Shelf was last closed.
+    // Carries on downloads that hadn't finished when Talehold was last closed.
     func resume(server: any BookServer) {
         for p in pending.values where saved[p.book.id] == nil { start(p.book, tracks: p.tracks, server: server, kbps: p.kbps) }
     }
@@ -171,12 +171,12 @@ struct Failure: Identifiable { let book: Item; let tracks: [Item]; let message: 
     }
 }
 
-// Resumable downloads that keep going after you leave Shelf.
-// While Shelf is open, files come through a normal session: it reaches servers on your local network
+// Resumable downloads that keep going after you leave Talehold.
+// While Talehold is open, files come through a normal session: it reaches servers on your local network
 // reliably and continues partial files with HTTP Range requests. When you leave the app, each download in
-// progress moves to a background session, which iOS keeps running while Shelf is suspended, and which wakes
-// Shelf when a file is done so it can start the next one. If the background session can't reach the server
-// (this happens on some local networks), that file waits and carries on the next time Shelf is open.
+// progress moves to a background session, which iOS keeps running while Talehold is suspended, and which wakes
+// Talehold when a file is done so it can start the next one. If the background session can't reach the server
+// (this happens on some local networks), that file waits and carries on the next time Talehold is open.
 final class Fetcher: NSObject, URLSessionDataDelegate, URLSessionDownloadDelegate, @unchecked Sendable {
     static let shared = Fetcher()
     private struct Handoff: Error {}        // moved to the background session
@@ -189,7 +189,7 @@ final class Fetcher: NSObject, URLSessionDataDelegate, URLSessionDownloadDelegat
         var handoff = false
         init(_ p: URL, _ d: URL, _ o: Int64, _ pr: @escaping (Double) -> Void, _ c: CheckedContinuation<Void, Error>) { part = p; dest = d; offset = o; progress = pr; done = c }
     }
-    // What a background download needs to finish on its own, even after Shelf was closed: kept in the task.
+    // What a background download needs to finish on its own, even after Talehold was closed: kept in the task.
     // Paths are relative to Application Support, which can move when the app is updated.
     private struct Info: Codable { let dest, part: String; let estimate: Int64 }
     private final class Waiter {
@@ -197,7 +197,7 @@ final class Fetcher: NSObject, URLSessionDataDelegate, URLSessionDownloadDelegat
         init(_ p: @escaping (Double) -> Void, _ d: CheckedContinuation<Void, Error>) { progress = p; done = d }
     }
     private var jobs: [Int: Job] = [:]               // foreground downloads, by task
-    private var waiters: [String: Waiter] = [:]       // background downloads Shelf is waiting on, by destination
+    private var waiters: [String: Waiter] = [:]       // background downloads Talehold is waiting on, by destination
     private var failures: [Int: Error] = [:]         // background downloads whose file couldn't be put in place
     private var resumeOnForeground: [CheckedContinuation<Void, Never>] = []
     private var inBackground = false
@@ -211,7 +211,7 @@ final class Fetcher: NSObject, URLSessionDataDelegate, URLSessionDownloadDelegat
         return URLSession(configuration: c, delegate: self, delegateQueue: nil)
     }()
     private lazy var background: URLSession = {
-        let c = URLSessionConfiguration.background(withIdentifier: "shelf.downloads")
+        let c = URLSessionConfiguration.background(withIdentifier: "talehold.downloads")
         c.sessionSendsLaunchEvents = true
         c.isDiscretionary = false
         c.httpMaximumConnectionsPerHost = 2
@@ -228,7 +228,7 @@ final class Fetcher: NSObject, URLSessionDataDelegate, URLSessionDownloadDelegat
         center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
             self?.enteringForeground()
         }
-        _ = background   // reconnects to downloads that kept going while Shelf was closed
+        _ = background   // reconnects to downloads that kept going while Talehold was closed
     }
 
     private static let base = URL.applicationSupportDirectory.path
@@ -243,7 +243,7 @@ final class Fetcher: NSObject, URLSessionDataDelegate, URLSessionDownloadDelegat
     @MainActor private func enteredBackground() {
         lock.lock(); inBackground = true; let running = !jobs.isEmpty; lock.unlock()
         guard running else { return }
-        // A little time to hand the downloads over before iOS suspends Shelf.
+        // A little time to hand the downloads over before iOS suspends Talehold.
         backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Continue downloads") { [weak self] in self?.endBackgroundTask() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in self?.endBackgroundTask() }
         session.getAllTasks { tasks in
@@ -273,7 +273,7 @@ final class Fetcher: NSObject, URLSessionDataDelegate, URLSessionDownloadDelegat
     // MARK: Downloading
 
     // Tries up to four times, continuing the partial file each time. Moving to the background session, or
-    // waiting for Shelf to be opened again, doesn't use up a try.
+    // waiting for Talehold to be opened again, doesn't use up a try.
     func download(_ make: @MainActor () throws -> URLRequest, to dest: URL, estimate: Int64 = 0, beforeRetry: @MainActor (Int) async -> Void, progress: @escaping (Double) -> Void) async throws {
         let part = dest.appendingPathExtension("part")
         var last: Error = URLError(.unknown)
@@ -291,7 +291,7 @@ final class Fetcher: NSObject, URLSessionDataDelegate, URLSessionDownloadDelegat
                 Log.debug(.download, "Download handed to the background session")
                 refresh = true
             } catch is Unreachable {
-                Log.info(.download, "Background download couldn’t reach the server; waiting for Shelf to open")
+                Log.info(.download, "Background download couldn’t reach the server; waiting for Talehold to open")
                 await waitForForeground()
                 try Task.checkCancellation()
                 refresh = true
@@ -323,7 +323,7 @@ final class Fetcher: NSObject, URLSessionDataDelegate, URLSessionDownloadDelegat
         }
     }
     // The same download through the background session. If iOS is already running one for this file
-    // (Shelf was closed and reopened), it waits for that one instead of starting again.
+    // (Talehold was closed and reopened), it waits for that one instead of starting again.
     private func later(_ request: URLRequest, _ dest: URL, _ part: URL, _ estimate: Int64, _ progress: @escaping (Double) -> Void) async throws {
         var request = request
         let have = Self.size(part)
@@ -335,7 +335,7 @@ final class Fetcher: NSObject, URLSessionDataDelegate, URLSessionDownloadDelegat
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
                 lock.lock(); waiters[key] = Waiter(progress, cont); lock.unlock()
                 if running {
-                    // It may have finished just now, before Shelf started waiting.
+                    // It may have finished just now, before Talehold started waiting.
                     if FileManager.default.fileExists(atPath: dest.path) {
                         lock.lock(); let w = waiters.removeValue(forKey: key); lock.unlock()
                         w?.done.resume()
@@ -470,7 +470,7 @@ final class Fetcher: NSObject, URLSessionDataDelegate, URLSessionDownloadDelegat
         let failure = failures.removeValue(forKey: task.taskIdentifier)
         let w = waiters.removeValue(forKey: info.dest)
         lock.unlock()
-        guard let w else { return }   // Shelf was closed: the file is in place, and the book finishes when Shelf opens
+        guard let w else { return }   // Talehold was closed: the file is in place, and the book finishes when Talehold opens
         if let error {
             let unreachable: [URLError.Code] = [.cannotConnectToHost, .cannotFindHost, .timedOut, .networkConnectionLost,
                                                 .notConnectedToInternet, .secureConnectionFailed, .dnsLookupFailed]
@@ -483,7 +483,7 @@ final class Fetcher: NSObject, URLSessionDataDelegate, URLSessionDownloadDelegat
         }
     }
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
-        // Leave a moment for Shelf to start the next file before iOS suspends it again.
+        // Leave a moment for Talehold to start the next file before iOS suspends it again.
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
             let done = self?.systemCompletion
             self?.systemCompletion = nil
@@ -492,7 +492,7 @@ final class Fetcher: NSObject, URLSessionDataDelegate, URLSessionDownloadDelegat
     }
 }
 
-// Lets iOS wake Shelf when background downloads finish.
+// Lets iOS wake Talehold when background downloads finish.
 final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String, completionHandler: @escaping () -> Void) {
         Fetcher.shared.systemCompletion = completionHandler

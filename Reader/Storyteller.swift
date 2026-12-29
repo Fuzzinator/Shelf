@@ -1,7 +1,7 @@
 import SwiftUI
 
 // Talks to a Storyteller server. Storyteller builds "readaloud" EPUBs, which carry the sentence timings
-// Shelf uses to follow the narration exactly. Its sign-in and library are read here, and where its answers
+// Talehold uses to follow the narration exactly. Its sign-in and library are read here, and where its answers
 // aren't what's expected, the search falls back to its OPDS catalog, which every Storyteller has.
 @MainActor final class StorytellerClient {
     struct Entry { let id, title, author: String; let readaloud, ebook: Bool? }   // nil: the server doesn't say

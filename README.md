@@ -1,9 +1,9 @@
 <p align="center">
-  <img src="docs/banner.png" alt="Shelf" width="100%">
+  <img src="docs/banner.png" alt="Talehold" width="100%">
 </p>
 
 <p align="center">
-  An iPhone app for listening to the audiobooks on your Plex, Audiobookshelf or Storyteller server.
+  An iPhone app for listening to the audiobooks on your Plex, Audiobooktalehold or Storyteller server.
 </p>
 
 <p align="center">
@@ -26,9 +26,9 @@
 
 I keep my audiobooks on Plex, and Plex's apps treat them like music. Every book is an album, every file is a
 song, and keeping track of where you are in a 20 hour book is mostly up to you. I wanted something that just
-remembered my place, handled series properly, and still worked on a plane. So I made Shelf.
+remembered my place, handled series properly, and still worked on a plane. So I made Talehold.
 
-It talks to your Plex server directly. No Shelf account and no Shelf server are involved, so it's just your
+It talks to your Plex server directly. No Talehold account and no Talehold server are involved, so it's just your
 phone and your server.
 
 ## Features
@@ -52,20 +52,20 @@ phone and your server.
 - Live Activity on the lock screen and Dynamic Island, plus home screen and lock screen widgets
 - Car mode: giant buttons, dark screen, screen stays on
 - iPad layout: a sidebar, a full-screen two-column player, and a two-column book page
-- A reading list: add books from any menu, see it on Home and as a Library filter, and manage it in Settings. Kept on the server as a playlist, on both Audiobookshelf and Plex
+- A reading list: add books from any menu, see it on Home and as a Library filter, and manage it in Settings. Kept on the server as a playlist, on both Audiobooktalehold and Plex
 - Storyteller as a library: listen to its audiobooks (streamed or downloaded), with series, collections and chapters, and keep your place in step with Storyteller. Editing and the reading list stay on the phone or in Storyteller
-- Read along: open an ebook linked to a book and follow the narration with the current sentence highlighted. Reads EPUB, PDF, Word (.docx), FB2, RTF, HTML and text. Ebooks come from Audiobookshelf, from Storyteller, or OPDS servers such as Kavita, Calibre-Web and Komga (found by title, optionally linked automatically), or from a file you choose
-- If the audiobook opens with an introduction, set where the text starts (by ear, or by having Shelf listen for it) in the reader’s text settings
+- Read along: open an ebook linked to a book and follow the narration with the current sentence highlighted. Reads EPUB, PDF, Word (.docx), FB2, RTF, HTML and text. Ebooks come from Audiobooktalehold, from Storyteller, or OPDS servers such as Kavita, Calibre-Web and Komga (found by title, optionally linked automatically), or from a file you choose
+- If the audiobook opens with an introduction, set where the text starts (by ear, or by having Talehold listen for it) in the reader’s text settings
 - Collections: books in a series are in series order, and can be dragged into your own order
-- Read-along sync by listening: Shelf transcribes short clips of the audiobook on the phone and finds those words in the text, to correct the estimate. Runs on request, automatically every couple of minutes, or across a whole downloaded book
+- Read-along sync by listening: Talehold transcribes short clips of the audiobook on the phone and finds those words in the text, to correct the estimate. Runs on request, automatically every couple of minutes, or across a whole downloaded book
 - Narrated EPUBs (Storyteller and others with EPUB 3 Media Overlays): the sentence timings in the book are used to follow the narration exactly, and the book's own audio is left out when it's added
-- No ebook? Shelf can write out a downloaded audiobook as text on the phone with Apple's speech recognition (long audio on iOS 26, short clips before that), with each sentence timed so the text follows the narration exactly
-- Live text: with no ebook and nothing downloaded, Shelf can write out the next few minutes of the stream as you listen, and follow along with it
+- No ebook? Talehold can write out a downloaded audiobook as text on the phone with Apple's speech recognition (long audio on iOS 26, short clips before that), with each sentence timed so the text follows the narration exactly
+- Live text: with no ebook and nothing downloaded, Talehold can write out the next few minutes of the stream as you listen, and follow along with it
 - Listening stats: time per day, streaks, books finished this year and time left in each series
 - A listening log, so if you skip somewhere by accident you can get back
 - Up Next queue
 - A log kept on the phone for tracking down problems, which you can read or export in Settings › Advanced, and a Report an issue button at the bottom of Settings that emails support with the log attached
-- Siri and Shortcuts: "Resume Shelf", "Play Mistborn in Shelf", "Pause Shelf", sleep timer, skip back and forward
+- Siri and Shortcuts: "Resume Talehold", "Play Mistborn in Talehold", "Pause Talehold", sleep timer, skip back and forward
 
 </td>
 <td width="50%" valign="top">
@@ -94,10 +94,10 @@ phone and your server.
 
 ### Offline and low data
 - Offline mode only shows what's downloaded and doesn't touch the network
-- If your connection drops, Shelf asks if you want to switch to it
+- If your connection drops, Talehold asks if you want to switch to it
 - While it's on there's a banner up top, and tapping it turns it back off
 - Low data mode streams at a lower quality, loads smaller covers and saves downloads for Wi‑Fi
-- If your iPhone's Low Data Mode is on, Shelf goes along with it
+- If your iPhone's Low Data Mode is on, Talehold goes along with it
 
 </td>
 </tr>
@@ -115,9 +115,9 @@ phone and your server.
 <td valign="top">
 
 ### Server tools (owners only)
-- Scan library: tell Plex or Audiobookshelf to look for new files, then reload when it's done
+- Scan library: tell Plex or Audiobooktalehold to look for new files, then reload when it's done
 - Library health: lists books with no cover, description, author or narrator, possible duplicates, and gaps in file numbering
-- Suggested collections: Shelf spots series in your library and makes them into Plex collections in one tap
+- Suggested collections: Talehold spots series in your library and makes them into Plex collections in one tap
 - Fix bad matches using Audible, Apple Books or Open Library
 - Edit book details, browse folders, check file info
 - Delete from the server, after showing you the exact files that'll be removed
@@ -138,20 +138,20 @@ phone and your server.
 ### Plex does the heavy lifting
 
 You sign in with your Plex account (same pop-up the Plex apps use), pick a server, and pick your audiobook
-library. You can also type in a server address if you'd rather. After that Shelf just uses Plex's normal API.
+library. You can also type in a server address if you'd rather. After that Talehold just uses Plex's normal API.
 Albums are books, tracks are the files in them, and collections are collections.
 
 Your spot in each book is saved on the phone every few seconds and sent to Plex while you listen. Tracks you
-finish get marked as played in Plex too, so the Plex apps and your other devices stay in sync with Shelf. If two
+finish get marked as played in Plex too, so the Plex apps and your other devices stay in sync with Talehold. If two
 devices disagree, whichever one you listened on most recently wins.
 
 ### Series detection
 
-Everybody names their audiobook files differently, so Shelf doesn't look for one specific pattern. It checks the
+Everybody names their audiobook files differently, so Talehold doesn't look for one specific pattern. It checks the
 Plex title, the file name and the folder names for each book, and every number it finds is a possible book
 number. Some examples:
 
-| Named like this | Shelf reads it as |
+| Named like this | Talehold reads it as |
 | --- | --- |
 | `Dragon Blood 01 The Raptor` | *Dragon Blood*, book 1, "The Raptor" |
 | `The Way of Kings (The Stormlight Archive, Book 1)` | *The Stormlight Archive*, book 1 |
@@ -169,24 +169,24 @@ one gets it.
 
 ### Background downloads
 
-iOS has a background download service, but it can't always reach a Plex server on your home network. So Shelf
+iOS has a background download service, but it can't always reach a Plex server on your home network. So Talehold
 uses both. While the app's open it downloads the normal way. When you leave, whatever's downloading gets handed
-off to the background service, and iOS wakes Shelf up when a file finishes so it can start the next one.
+off to the background service, and iOS wakes Talehold up when a file finishes so it can start the next one.
 
 ```mermaid
 flowchart LR
-    A[Tap Download] --> B{Shelf open?}
+    A[Tap Download] --> B{Talehold open?}
     B -- yes --> C[Normal download]
     B -- no --> D[iOS background download]
     C -- you leave the app --> D
-    D -- file done --> E[iOS wakes Shelf<br/>to start the next one]
+    D -- file done --> E[iOS wakes Talehold<br/>to start the next one]
     E --> D
-    D -- can't reach server --> F[Waits until you<br/>open Shelf again]
+    D -- can't reach server --> F[Waits until you<br/>open Talehold again]
     F --> C
 ```
 
 Unfinished downloads are saved to a list, so they'll keep going after the app gets closed or the phone
-restarts. The one exception is swiping Shelf away in the app switcher. iOS kills downloads for any app when you
+restarts. The one exception is swiping Talehold away in the app switcher. iOS kills downloads for any app when you
 do that, but they'll start back up next time you open it.
 
 If you pick a smaller download size, your Plex server converts the file as it sends it. At 64 kbps a 10 hour book
@@ -195,32 +195,32 @@ comes out around 290 MB.
 ### Auto-downloading the next book
 
 Turn on **Download next in collection** and pick when it should kick in: halfway, 75% or 90% through. Once you
-get there, Shelf looks for a collection the book is in and downloads whatever comes next. It goes by series
+get there, Talehold looks for a collection the book is in and downloads whatever comes next. It goes by series
 number if it found one, and otherwise it goes by the order of the collection. Books you've already finished get
 skipped. It'll wait for Wi‑Fi unless you've said downloads on mobile data are OK.
 
 ### Siri and Shortcuts
 
-Shelf shows up in the Shortcuts app and answers to a few phrases out loud: "Resume Shelf", "Play (book) in Shelf",
-"Pause Shelf", "Set a sleep timer in Shelf", "Skip back in Shelf", "What's playing in Shelf". Starting a book opens the
+Talehold shows up in the Shortcuts app and answers to a few phrases out loud: "Resume Talehold", "Play (book) in Talehold",
+"Pause Talehold", "Set a sleep timer in Talehold", "Skip back in Talehold", "What's playing in Talehold". Starting a book opens the
 app, since iOS only lets an app begin playing from the foreground. Pausing, skipping and the sleep timer don't need to.
 
-For Siri to find a book by name before the app has loaded your library, Shelf keeps a short list of titles and authors
+For Siri to find a book by name before the app has loaded your library, Talehold keeps a short list of titles and authors
 on the phone. It's refreshed each time the library loads.
 
 ### Storage
 
-Downloads can add up, so there's a storage page under Settings › Downloads. It shows how much Shelf uses compared to
+Downloads can add up, so there's a storage page under Settings › Downloads. It shows how much Talehold uses compared to
 what else is on the phone, lists every download by size, and lets you remove one or a bunch. With "Free up space
-automatically" on, Shelf clears finished books when free space drops below the amount you pick: whichever you
+automatically" on, Talehold clears finished books when free space drops below the amount you pick: whichever you
 listened to longest ago goes first, and never the book that's playing. It also checks before starting a download, and
 tells you if there isn't room.
 
 ### Offline mode
 
-With offline mode on, Shelf doesn't make any network requests at all. You only see what's downloaded, your
+With offline mode on, Talehold doesn't make any network requests at all. You only see what's downloaded, your
 progress gets saved on the phone, and it all syncs back to Plex when you turn offline mode off. If you lose your
-connection, or your server stops answering, Shelf asks once if you want to switch over. If you said yes, it'll
+connection, or your server stops answering, Talehold asks once if you want to switch over. If you said yes, it'll
 ask again when you're back online.
 
 ## The code
@@ -231,7 +231,7 @@ It's all SwiftUI, with no third-party packages.
 | --- | --- |
 | `BookServer.swift` | What the app needs from any audiobook server, and how to add a new kind |
 | `PlexServer.swift` | Plex: sign in, servers, libraries and API calls |
-| `AudiobookshelfServer.swift`, `AudiobookshelfViews.swift` | Audiobookshelf: sign in and API calls |
+| `AudiobooktaleholdServer.swift`, `AudiobooktaleholdViews.swift` | Audiobooktalehold: sign in and API calls |
 | `LibraryStore.swift` | The library in use, and which server type answers for it |
 | `Models.swift`, `LocalEdits.swift` | Books and files as the app sees them, and changes kept only on the phone |
 | `Player.swift` | Playback, saved positions, sleep timer, auto-downloading |
@@ -274,7 +274,7 @@ A few things worth knowing if you dig in:
 
 ## Privacy
 
-No analytics, no tracking, and no Shelf server. Shelf keeps a log of what it's doing on the phone, to help find
+No analytics, no tracking, and no Talehold server. Talehold keeps a log of what it's doing on the phone, to help find
 problems. It stays there unless you export it or tap **Report an issue**, which opens an email you can read and
 change before sending. Passwords, sign-in tokens and server addresses are removed from it, and books are noted by
 number rather than title. Each day starts a fresh log, and you can clear it any time in Settings › Advanced.
@@ -314,5 +314,5 @@ styles.
 Add a LICENSE file and describe it here. -->
 
 <p align="center">
-  <sub>Shelf isn't affiliated with or endorsed by Plex, Inc. Plex is a trademark of Plex, Inc.</sub>
+  <sub>Talehold isn't affiliated with or endorsed by Plex, Inc. Plex is a trademark of Plex, Inc.</sub>
 </p>

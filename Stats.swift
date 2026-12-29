@@ -140,7 +140,7 @@ struct StatsView: View {
                     Text("Time left is at your default speed, \(player.defaultSpeed.formatted())×.")
                 }
             }
-            Section { } footer: { Text("Listening time and finished books are counted on this iPhone, starting from this version of Shelf.") }
+            Section { } footer: { Text("Listening time and finished books are counted on this iPhone, starting from this version of Talehold.") }
         }
         .navigationTitle("Listening stats").navigationBarTitleDisplayMode(.inline)
         .task { await fetchLengths() }

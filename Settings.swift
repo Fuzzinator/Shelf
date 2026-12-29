@@ -15,9 +15,9 @@ enum Prefs {
     }
 }
 
-// Offline mode: Shelf never touches the network; only downloaded books show and play.
+// Offline mode: Talehold never touches the network; only downloaded books show and play.
 // Low data mode: smaller streams and covers, no downloads on mobile data, and no big background fetches.
-// iPhone's own Low Data Mode turns on Shelf's too.
+// iPhone's own Low Data Mode turns on Talehold's too.
 enum Mode {
     static var offline: Bool { Prefs.d.bool(forKey: "offline") }
     static var lowData: Bool { Prefs.d.bool(forKey: "lowData") || Net.shared.constrained }
@@ -106,7 +106,7 @@ struct SettingsView: View {
                 Toggle(isOn: $lowData) { SettingLabel("Low data mode", symbol: "arrow.down.circle.fill", color: .green) }
             } header: { Text("Connection") } footer: {
                 Text("Offline mode shows and plays only downloaded books, and syncs your progress when you turn it off. Low data mode uses less data on every network."
-                     + (Net.shared.constrained && !lowData ? " Your iPhone’s Low Data Mode is on, so Shelf is already saving data." : ""))
+                     + (Net.shared.constrained && !lowData ? " Your iPhone’s Low Data Mode is on, so Talehold is already saving data." : ""))
             }
             Section {
                 NavigationLink { PlaybackSettings() } label: {
@@ -148,7 +148,7 @@ struct SettingsView: View {
             Section {
                 ReportIssueButton()
             } header: { Text("Support") } footer: {
-                Text("Opens an email to Shelf support with your log and iPhone details attached. You’ll see it, and can add to it, before anything is sent.\n\n\(IssueReport.versionText)")
+                Text("Opens an email to Talehold support with your log and iPhone details attached. You’ll see it, and can add to it, before anything is sent.\n\n\(IssueReport.versionText)")
             }
         }
         .navigationTitle("Settings")
@@ -305,7 +305,7 @@ struct DownloadSettings: View {
             }
             Section {
                 Button("Remove all downloads", role: .destructive) { confirm = true }.disabled(downloads.saved.isEmpty)
-            } footer: { Text("Downloads keep going when you leave Shelf. If one can’t reach your server from the background, it carries on the next time you open Shelf.") }
+            } footer: { Text("Downloads keep going when you leave Talehold. If one can’t reach your server from the background, it carries on the next time you open Talehold.") }
         }
         .navigationTitle("Downloads").navigationBarTitleDisplayMode(.inline)
         .confirmationDialog("Remove all downloads", isPresented: $confirm, titleVisibility: .visible) {
@@ -381,7 +381,7 @@ struct AppearanceSettings: View {
             Section {
                 Toggle("Reduce Haptics", isOn: $reduceHaptics)
             } footer: {
-                Text("Turns off the vibrations Shelf adds itself, such as when you slide along the A–Z index. Standard iOS controls follow your iPhone’s System Haptics setting.")
+                Text("Turns off the vibrations Talehold adds itself, such as when you slide along the A–Z index. Standard iOS controls follow your iPhone’s System Haptics setting.")
             }
         }
         .navigationTitle("Appearance").navigationBarTitleDisplayMode(.inline)
@@ -442,7 +442,7 @@ enum Scope {
 }
 
 
-// Makes Shelf easier to see and tap. Each setting only ever makes things larger or calmer than your iPhone's own settings,
+// Makes Talehold easier to see and tap. Each setting only ever makes things larger or calmer than your iPhone's own settings,
 // never smaller, and Simple view includes larger text and controls.
 struct AccessibilityStyle: ViewModifier {
     @AppStorage("a11yTextSize") private var textSize = "system"
@@ -488,25 +488,25 @@ struct AccessibilitySettings: View {
                     Text("Larger").tag("larger"); Text("Largest").tag("largest")
                 }
                 Toggle("Bold text", isOn: $bold)
-                Text("Every book title, chapter and button in Shelf reads at about this size.")
+                Text("Every book title, chapter and button in Talehold reads at about this size.")
                     .font(.system(.body, design: .serif)).padding(.vertical, 4)
             } header: { Text("Reading") } footer: {
-                Text("Shelf already follows the text size you set in your iPhone’s Settings › Accessibility › Display & Text Size. These make it larger or bolder still, inside Shelf only.")
+                Text("Talehold already follows the text size you set in your iPhone’s Settings › Accessibility › Display & Text Size. These make it larger or bolder still, inside Talehold only.")
             }
             Section {
                 Toggle("Larger buttons", isOn: $bigControls)
                 Toggle("Reduce motion", isOn: $reduceMotion)
                 Toggle("Reduce haptics", isOn: $reduceHaptics)
             } header: { Text("Controls") } footer: {
-                Text("Reduce motion turns off the sliding and fading between screens. Reduce haptics turns off the vibrations Shelf adds itself.")
+                Text("Reduce motion turns off the sliding and fading between screens. Reduce haptics turns off the vibrations Talehold adds itself.")
             }
             Section {
                 Toggle("Simple view", isOn: $simple)
             } footer: {
-                Text("Fewer buttons and menus: just your current book, your library and large controls. Good for anyone who wants Shelf to be as plain as possible.")
+                Text("Fewer buttons and menus: just your current book, your library and large controls. Good for anyone who wants Talehold to be as plain as possible.")
             }
             Section {
-                Text("Shelf’s buttons are labeled for VoiceOver. Increase Contrast, Reduce Transparency, Button Shapes and Voice Control are set in your iPhone’s Settings › Accessibility, and Shelf’s standard controls follow them.")
+                Text("Talehold’s buttons are labeled for VoiceOver. Increase Contrast, Reduce Transparency, Button Shapes and Voice Control are set in your iPhone’s Settings › Accessibility, and Talehold’s standard controls follow them.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }

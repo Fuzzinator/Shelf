@@ -2,7 +2,7 @@ import SwiftUI
 import WidgetKit
 import AppIntents
 
-@main struct ShelfWidgets: WidgetBundle {
+@main struct TaleholdWidgets: WidgetBundle {
     var body: some Widget {
         BookWidget()
         NowPlayingActivity()
@@ -24,7 +24,7 @@ struct BookProvider: TimelineProvider {
 
 struct BookWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "ShelfBook", provider: BookProvider()) { entry in
+        StaticConfiguration(kind: "TaleholdBook", provider: BookProvider()) { entry in
             BookWidgetView(snapshot: entry.snapshot)
                 .containerBackground(.fill.tertiary, for: .widget)
         }
@@ -59,12 +59,12 @@ struct BookWidgetView: View {
     private var book: WidgetSnapshot.Book? { snapshot?.books.first }
     private var playing: Bool { snapshot?.playing ?? false }
     private var symbol: String { playing ? "pause.fill" : "play.fill" }
-    private var tint: Color { shelfColor(snapshot?.tint ?? []) }
+    private var tint: Color { taleholdColor(snapshot?.tint ?? []) }
 
     var body: some View {
         switch family {
         case .accessoryInline:
-            Label(book?.title ?? "Shelf", systemImage: playing ? "headphones" : "book.closed")
+            Label(book?.title ?? "Talehold", systemImage: playing ? "headphones" : "book.closed")
         case .accessoryCircular:
             Button(intent: TogglePlaybackIntent()) {
                 Gauge(value: book?.progress ?? 0) { Image(systemName: symbol) }
@@ -73,7 +73,7 @@ struct BookWidgetView: View {
         case .accessoryRectangular:
             Button(intent: TogglePlaybackIntent()) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Label(book?.title ?? "Resume Shelf", systemImage: symbol).font(.headline).lineLimit(1)
+                    Label(book?.title ?? "Resume Talehold", systemImage: symbol).font(.headline).lineLimit(1)
                     if let book {
                         Text(left(book.remaining)).font(.caption)
                         ProgressView(value: book.progress)
@@ -89,7 +89,7 @@ struct BookWidgetView: View {
         Button(intent: TogglePlaybackIntent()) {
             VStack(spacing: 8) {
                 Image(systemName: "play.circle.fill").font(.system(size: 44))
-                Text("Resume Shelf").font(.headline)
+                Text("Resume Talehold").font(.headline)
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }.buttonStyle(.plain)
     }

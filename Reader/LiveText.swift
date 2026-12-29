@@ -1,6 +1,6 @@
 import SwiftUI
 
-// Text of the audiobook, written as it plays. Shelf listens a few minutes ahead of you and keeps what it has heard,
+// Text of the audiobook, written as it plays. Talehold listens a few minutes ahead of you and keeps what it has heard,
 // so it works while streaming, with nothing downloaded, and the text is there already when you get to it.
 @MainActor @Observable final class LiveText {
     static let shared = LiveText()
@@ -17,7 +17,7 @@ import SwiftUI
 
     private struct Saved: Codable { var words: [TWord]; var covered: [[Double]] }
     // Saving a long book's words takes a while, so it happens here, in order.
-    private let writer = DispatchQueue(label: "shelf.livetext", qos: .utility)
+    private let writer = DispatchQueue(label: "talehold.livetext", qos: .utility)
     private func file(_ id: String) -> URL {
         URL.applicationSupportDirectory.appending(path: "live/" + (Scope.server + "-" + id).filter { $0.isLetter || $0.isNumber || $0 == "-" } + ".json")
     }
@@ -98,7 +98,7 @@ import SwiftUI
         if !source.isFileURL && (Net.shared.expensive || Mode.lowData) { status = "Paused on mobile data. It carries on over Wi-Fi."; return }
         fromDownload = source.isFileURL
         if modern == nil { modern = await ModernSpeech.available(for: locale) }
-        if modern == false, !(await Hearing.authorized()) { status = "Allow Speech Recognition for Shelf in iOS Settings to use this."; return }
+        if modern == false, !(await Hearing.authorized()) { status = "Allow Speech Recognition for Talehold in iOS Settings to use this."; return }
 
         let fileLength = Double(player.tracks[spot.index].duration ?? 0) / 1000
         // A short first stretch, so text turns up quickly. Longer ones once it's ahead.

@@ -9,7 +9,7 @@ struct Utterance {
 }
 struct TWord: Codable { var w: String; var s, e: Double }   // a word, and when it starts and ends, in seconds into the book
 
-// A book written out from its audio, with a time for each sentence. Shelf reads it like an ebook.
+// A book written out from its audio, with a time for each sentence. Talehold reads it like an ebook.
 struct TranscriptFile: Codable {
     struct Sentence: Codable { var text: String; var start, end: Double; var newParagraph: Bool }
     struct Chapter: Codable { var title: String; var sentences: [Sentence] }
@@ -143,7 +143,7 @@ struct TranscriptWork: Codable { var windows: Int; var done: Int; var words: [TW
         // Stopped but not finished stopping: carry straight on with the same run.
         if running && stopping && bookID == book.id { stopping = false; status = nil; UIApplication.shared.isIdleTimerDisabled = true; return }
         guard !active else { return }
-        guard tracks.allSatisfy({ Downloads.local(book.id, $0) != nil }) else { status = "Download the book first, so Shelf can listen to it without using data."; bookID = book.id; return }
+        guard tracks.allSatisfy({ Downloads.local(book.id, $0) != nil }) else { status = "Download the book first, so Talehold can listen to it without using data."; bookID = book.id; return }
         let previous = task
         previous?.cancel()
         generation += 1
@@ -193,7 +193,7 @@ struct TranscriptWork: Codable { var windows: Int; var done: Int; var words: [TW
         // The newer recognizer takes long stretches. The older one is best with about a minute at a time.
         let modern = await ModernSpeech.available(for: locale)
         if !modern {
-            guard await Hearing.authorized() else { status = "Allow Speech Recognition for Shelf in iOS Settings to use this."; return }
+            guard await Hearing.authorized() else { status = "Allow Speech Recognition for Talehold in iOS Settings to use this."; return }
         }
         let window = modern ? 1200.0 : 55.0
         var plan: [(track: Int, from: Double, length: Double, bookStart: Double)] = []
@@ -257,7 +257,7 @@ struct TranscriptWork: Codable { var windows: Int; var done: Int; var words: [TW
         guard words.count >= 50 else { return "Not enough has been written out yet." }
         let file = Transcription.file(title: book.title, author: book.author, words: words, chapters: Self.chapterList(book: book, tracks: tracks))
         guard let data = try? JSONEncoder().encode(file) else { return "Couldn’t save the text." }
-        let out = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".shelftranscript")
+        let out = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".taleholdtranscript")
         do {
             try data.write(to: out)
             defer { try? FileManager.default.removeItem(at: out) }
@@ -303,13 +303,13 @@ struct TranscribeSection: View {
         let tracks = downloads.saved[book.id]?.tracks
         let mine = job.bookID == book.id
         let started = Transcriber.saved(book.id)
-        let generated = library.url(for: book.id)?.pathExtension == "shelftranscript"
+        let generated = library.url(for: book.id)?.pathExtension == "taleholdtranscript"
         let hasLive = LiveText.hasSaved(book.id)
         let _ = refresh
         Section {
             if job.active && mine {
                 ProgressView(value: job.progress)
-                Text("\(Int(job.progress * 100))% done. \(timeLeft). Keep Shelf open, and ideally plugged in.").font(.footnote).foregroundStyle(.secondary)
+                Text("\(Int(job.progress * 100))% done. \(timeLeft). Keep Talehold open, and ideally plugged in.").font(.footnote).foregroundStyle(.secondary)
                 Button("Stop and make text from what’s done") { if let tracks { job.stop(book: book, tracks: tracks, useSoFar: true) } }
                 Button("Stop", role: .destructive) { if let tracks { job.stop(book: book, tracks: tracks, useSoFar: false) } }
             } else if let started {
@@ -331,7 +331,7 @@ struct TranscribeSection: View {
         } header: { Text("No ebook? Make text from the audio") } footer: {
             Text(tracks == nil
                  ? "Live text writes out the next few minutes as you listen, from the stream, and needs no download. Preprocessing the whole book needs it downloaded first."
-                 : "Preprocess the full book: Shelf listens to the whole downloaded book now, and writes it out with every sentence timed, so you can read along later. Live text: Shelf writes out just the next few minutes as you listen. Both use the downloaded files. Names and unusual words may be misspelled.")
+                 : "Preprocess the full book: Talehold listens to the whole downloaded book now, and writes it out with every sentence timed, so you can read along later. Live text: Talehold writes out just the next few minutes as you listen. Both use the downloaded files. Names and unusual words may be misspelled.")
         }
     }
 }

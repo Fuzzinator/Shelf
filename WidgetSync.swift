@@ -21,7 +21,7 @@ import WidgetKit
         updateActivity(player)
         updateWidgets(player)
     }
-    // Waits for Live Activity changes to land, so iOS doesn't suspend Shelf halfway through a button press.
+    // Waits for Live Activity changes to land, so iOS doesn't suspend Talehold halfway through a button press.
     func flush() async { await work?.value }
 
     private var tint: [Double] {
@@ -182,7 +182,7 @@ import WidgetKit
             let player = Services.player
             if player.book?.id == id { player.toggle() }
             else {
-                guard let book = Services.book(id) else { throw ShelfError.notFound }
+                guard let book = Services.book(id) else { throw TaleholdError.notFound }
                 try await Services.start(book)
             }
             await WidgetSync.shared.flush()
@@ -191,7 +191,7 @@ import WidgetKit
     private static func resumeLast() async throws {
         let player = Services.player
         guard let mark = player.marks.values.sorted(by: { $0.date > $1.date }).first(where: { !player.finished($0.book) }) else {
-            throw ShelfError.nothingToResume
+            throw TaleholdError.nothingToResume
         }
         try await Services.start(Services.book(mark.book.id) ?? mark.book)
     }

@@ -81,7 +81,7 @@ extension Player {
     }
 }
 
-// Where the sentences of a book begin, from text Shelf has already written out: the whole book if it was
+// Where the sentences of a book begin, from text Talehold has already written out: the whole book if it was
 // transcribed, otherwise what live transcription has heard so far. Turning on Snap to Sentences keeps live
 // transcription going while a book plays, for books that haven't been transcribed.
 @MainActor final class SentenceSnap {
@@ -89,7 +89,7 @@ extension Player {
     private var cache: (id: String, url: URL, modified: Date?, sentences: [TranscriptFile.Sentence])?
 
     private func transcript(_ book: Item) -> URL? {
-        guard let url = EbookLibrary.shared.url(for: book.id), url.pathExtension == "shelftranscript" else { return nil }
+        guard let url = EbookLibrary.shared.url(for: book.id), url.pathExtension == "taleholdtranscript" else { return nil }
         return url
     }
     func hasTranscript(_ book: Item) -> Bool { transcript(book) != nil }

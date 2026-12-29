@@ -1,8 +1,8 @@
 import AppIntents
 import SwiftUI
 
-// What Siri and the Shortcuts app can do with Shelf. The app's three main objects live here, so an action run
-// while Shelf isn't open (Siri starts it in the background) uses the very same ones the app does when it opens.
+// What Siri and the Shortcuts app can do with Talehold. The app's three main objects live here, so an action run
+// while Talehold isn't open (Siri starts it in the background) uses the very same ones the app does when it opens.
 @MainActor enum Services {
     static let store = LibraryStore()
     static let player: Player = { _ = store; return Player() }()
@@ -15,14 +15,14 @@ import SwiftUI
     }
     // Starts a book where you left off. A downloaded one plays from the phone; others need the server.
     static func start(_ book: Item) async throws {
-        guard store.server.isReady else { throw ShelfError.signedOut }
+        guard store.server.isReady else { throw TaleholdError.signedOut }
         let tracks: [Item]
         if let local = downloads.saved[book.id]?.tracks { tracks = local }
-        else if Mode.offline { throw ShelfError.offline }
+        else if Mode.offline { throw TaleholdError.offline }
         else {
             do { tracks = try await store.server.tracks(book) } catch {
                 Log.warn(.siri, "Siri couldn’t load tracks for book \(book.id): \(Log.describe(error))")
-                throw ShelfError.unreachable
+                throw TaleholdError.unreachable
             }
         }
         // Listening done elsewhere counts, even though no screen has asked the server about it yet.
@@ -42,7 +42,7 @@ import SwiftUI
     }
 }
 
-// A short list of the library, kept on the phone so Siri can find a book by name even when Shelf wasn't open
+// A short list of the library, kept on the phone so Siri can find a book by name even when Talehold wasn't open
 // and hasn't loaded the library yet.
 enum Catalog {
     struct Entry: Codable { let id, title, author: String; let thumb: String? }
@@ -58,15 +58,15 @@ enum Catalog {
     }
 }
 
-enum ShelfError: Error, CustomLocalizedStringResourceConvertible {
+enum TaleholdError: Error, CustomLocalizedStringResourceConvertible {
     case signedOut, offline, unreachable, nothingToResume, notFound
     var localizedStringResource: LocalizedStringResource {
         switch self {
-        case .signedOut: return "Open Shelf and sign in to your server first."
+        case .signedOut: return "Open Talehold and sign in to your server first."
         case .offline: return "Offline mode is on, and that book isn’t downloaded."
-        case .unreachable: return "Shelf can’t reach your server right now."
-        case .nothingToResume: return "There’s no book to resume yet. Start one in Shelf first."
-        case .notFound: return "Shelf couldn’t find that book."
+        case .unreachable: return "Talehold can’t reach your server right now."
+        case .nothingToResume: return "There’s no book to resume yet. Start one in Talehold first."
+        case .notFound: return "Talehold couldn’t find that book."
         }
     }
 }
@@ -92,7 +92,7 @@ struct BookQuery: EntityStringQuery {
     }
 }
 
-// Starting a book opens Shelf, since iOS only lets an app begin playing from the foreground.
+// Starting a book opens Talehold, since iOS only lets an app begin playing from the foreground.
 struct ResumeBookIntent: AudioPlaybackIntent {
     static let title: LocalizedStringResource = "Resume Listening"
     static let description = IntentDescription("Continues the book you were listening to.")
@@ -105,7 +105,7 @@ struct ResumeBookIntent: AudioPlaybackIntent {
             if player.book != nil { player.resume(); return .result(dialog: "Resuming \(book.title).") }
         }
         guard let mark = player.marks.values.sorted(by: { $0.date > $1.date }).first(where: { !player.finished($0.book) }) else {
-            throw ShelfError.nothingToResume
+            throw TaleholdError.nothingToResume
         }
         let book = Services.book(mark.book.id) ?? mark.book
         try await Services.start(book)
@@ -120,7 +120,7 @@ struct PlayBookIntent: AudioPlaybackIntent {
     @Parameter(title: "Book") var book: BookEntity
     static var parameterSummary: some ParameterSummary { Summary("Play \(\.$book)") }
     @MainActor func perform() async throws -> some IntentResult & ProvidesDialog {
-        guard let item = Services.book(book.id) else { throw ShelfError.notFound }
+        guard let item = Services.book(book.id) else { throw TaleholdError.notFound }
         try await Services.start(item)
         return .result(dialog: "Playing \(item.title).")
     }
@@ -177,7 +177,7 @@ struct WhatsPlayingIntent: AppIntent {
     }
 }
 
-struct ShelfShortcuts: AppShortcutsProvider {
+struct TaleholdShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
             intent: ResumeBookIntent(),

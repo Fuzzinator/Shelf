@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-// A paragraph whose words can be highlighted, with Shelf's own choices in the menu that comes up.
+// A paragraph whose words can be highlighted, with Talehold's own choices in the menu that comes up.
 // SwiftUI's Text can't select part of itself, so this is a UIKit text view.
 struct SelectableParagraph: UIViewRepresentable {
     let paragraph: ReaderParagraph

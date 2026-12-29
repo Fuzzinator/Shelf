@@ -100,7 +100,7 @@ struct ReadingListSettings: View {
         Form {
             Section {
                 if books.isEmpty {
-                    Text("Nothing here yet. Add a book from its ⋯ menu, or press and hold a book anywhere in Shelf.").foregroundStyle(.secondary)
+                    Text("Nothing here yet. Add a book from its ⋯ menu, or press and hold a book anywhere in Talehold.").foregroundStyle(.secondary)
                 }
                 ForEach(books) { book in
                     NavigationLink(value: book) {
@@ -121,7 +121,7 @@ struct ReadingListSettings: View {
                 Text(store.server.kind == .plex
                      ? "Kept on Plex as a playlist starting with “Reading List”, holding one file from each book, so it’s the same on every device you sign in on. Folders you play stay on this \(UIDevice.current.model)."
                      : store.server.syncsReadingList
-                     ? "Kept on Audiobookshelf as a playlist called Reading List, so it’s the same on every device you sign in on."
+                     ? "Kept on Audiobooktalehold as a playlist called Reading List, so it’s the same on every device you sign in on."
                      : "Kept on this \(UIDevice.current.model).")
                 + Text(list.syncError.map { " " + $0 } ?? "")
             }

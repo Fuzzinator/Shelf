@@ -1,7 +1,7 @@
 import SwiftUI
 import NaturalLanguage
 
-// A book's language, as a two-letter code. Audiobookshelf can say; otherwise it's worked out on the phone
+// A book's language, as a two-letter code. Audiobooktalehold can say; otherwise it's worked out on the phone
 // from the description, which keeps working for Plex, where nothing records it.
 enum BookLanguage {
     // "english" → "en", built from the names iOS knows.

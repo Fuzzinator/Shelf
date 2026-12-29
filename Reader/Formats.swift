@@ -2,14 +2,14 @@ import Foundation
 import UIKit
 import UniformTypeIdentifiers
 
-// Opens the kinds of document Shelf can read. Everything except PDF becomes pages like an EPUB's,
+// Opens the kinds of document Talehold can read. Everything except PDF becomes pages like an EPUB's,
 // so the reader and the read-along treat them all the same way.
 enum BookOpener {
     static let textFormats = ["txt", "text", "md", "markdown", "html", "htm", "xhtml", "rtf", "docx", "fb2"]
-    static let formats = ["epub", "pdf", "shelftranscript"] + textFormats
+    static let formats = ["epub", "pdf", "taleholdtranscript"] + textFormats
     static func canOpen(_ ext: String) -> Bool { formats.contains(ext.lowercased()) }
     static var contentTypes: [UTType] {
-        formats.filter { $0 != "shelftranscript" }.compactMap { UTType(filenameExtension: $0) } + [.pdf, .plainText, .rtf, .html]
+        formats.filter { $0 != "taleholdtranscript" }.compactMap { UTType(filenameExtension: $0) } + [.pdf, .plainText, .rtf, .html]
     }
     // Which of a server's offered formats to take, best first.
     static let preference = ["epub", "pdf", "fb2", "docx", "rtf", "html", "txt"]
@@ -51,7 +51,7 @@ enum BookOpener {
             let title = html.range(of: "<title>([^<]*)</title>", options: [.regularExpression, .caseInsensitive])
                 .map { String(html[$0]).replacingOccurrences(of: "<[^>]*>", with: "", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines) }
             return Epub(title: title.flatMap { $0.isEmpty ? nil : $0 } ?? name, author: "", files: files, spine: ["page-0.html"], toc: [])
-        case "shelftranscript": return (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(TranscriptFile.self, from: $0) }.flatMap { $0.epub() }
+        case "taleholdtranscript": return (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(TranscriptFile.self, from: $0) }.flatMap { $0.epub() }
         case "docx": return fromDOCX(url, fallback: name)
         case "fb2": return (try? Data(contentsOf: url)).flatMap { fromFB2($0, fallback: name) }
         default: return nil

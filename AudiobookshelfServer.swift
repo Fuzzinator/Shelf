@@ -1,15 +1,15 @@
 import Foundation
 import Observation
 
-// Everything that knows about Audiobookshelf lives in this file.
+// Everything that knows about Audiobooktalehold lives in this file.
 //
 // How it maps onto the app's model:
 //   book       a library item; its id is the item id
 //   track      one audio file, with id "<item id>_<file id>"
-//   progress   Audiobookshelf keeps one position in seconds for the whole book, converted to file + time here
+//   progress   Audiobooktalehold keeps one position in seconds for the whole book, converted to file + time here
 //   sign-in    a short-lived access token (an hour by default) plus a refresh token that changes on every use
-@MainActor @Observable final class AudiobookshelfServer: BookServer {
-    let kind = ServerKind.audiobookshelf
+@MainActor @Observable final class AudiobooktaleholdServer: BookServer {
+    let kind = ServerKind.audiobooktalehold
 
     // One per server you've signed in to. Tokens are in UserDefaults like Plex's; use Keychain before sharing the app.
     struct Account: Codable {
@@ -50,7 +50,7 @@ import Observation
 
         let id = "abs-" + reply.user.id.replacingOccurrences(of: "-", with: "")
         accounts[id] = Account(base: base, access: access, refresh: reply.user.accessToken == nil ? nil : reply.user.refreshToken,
-                               name: base.host ?? "Audiobookshelf", isOwner: ["root", "admin"].contains(reply.user.type))
+                               name: base.host ?? "Audiobooktalehold", isOwner: ["root", "admin"].contains(reply.user.type))
         return (id, try await libraries(on: id))
     }
     // "books.example.com" gets https; a local address gets http.
@@ -160,11 +160,11 @@ import Observation
             let (data, response) = try await URLSession.shared.data(for: request)
             guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
             guard 200..<300 ~= http.statusCode else { throw ServerError(status: http.statusCode) }
-            Log.debug(.network, "Audiobookshelf \(request.httpMethod ?? "GET") \(request.url?.path ?? "") ok")
+            Log.debug(.network, "Audiobooktalehold \(request.httpMethod ?? "GET") \(request.url?.path ?? "") ok")
             return data
         } catch {
             if (error as? URLError)?.code != .cancelled {
-                Log.warn(.network, "Audiobookshelf \(request.httpMethod ?? "GET") \(request.url?.path ?? "") failed: \(Log.describe(error))")
+                Log.warn(.network, "Audiobooktalehold \(request.httpMethod ?? "GET") \(request.url?.path ?? "") failed: \(Log.describe(error))")
             }
             throw error
         }
@@ -191,7 +191,7 @@ import Observation
         }
         do { return try await attempt() }
         catch let e as ServerError where e.status == 401 {
-            Log.info(.account, "Audiobookshelf session was refused; renewing it")
+            Log.info(.account, "Audiobooktalehold session was refused; renewing it")
             try await renew(id)
             return try await attempt()
         }
@@ -304,7 +304,7 @@ import Observation
         let done = (try? await progress(id))??.isFinished == true
         return item(e, finished: done)
     }
-    // Audiobookshelf times chapters across the whole book; Shelf wants them per file.
+    // Audiobooktalehold times chapters across the whole book; Talehold wants them per file.
     func chapters(_ book: Item, tracks: [Item]) async throws -> [String: [Chapter]] {
         struct Reply: Decodable {
             struct Media: Decodable {
@@ -439,7 +439,7 @@ import Observation
         guard let a = account, let key = track.Media?.first?.Part.first?.key else { return nil }
         return Self.url(a.base, (key as NSString).deletingPathExtension + suffix, ["token": a.access])
     }
-    // Always the original file: Audiobookshelf only converts for its own players.
+    // Always the original file: Audiobooktalehold only converts for its own players.
     func streamURL(_ track: Item, kbps: Int) -> URL? { fileURL(track) }
     // The EPUB attached to the book on the server, if it has one.
     func ebookURL(_ book: Item) -> URL? {
@@ -554,7 +554,7 @@ import Observation
         try await call("POST", "api/items/\(id)/cover", json: ["url": link], timeout: 120)
     }
     func setCover(_ id: String, jpeg: Data) async throws {
-        let edge = "shelf-\(UUID().uuidString)"
+        let edge = "talehold-\(UUID().uuidString)"
         var body = Data("--\(edge)\r\nContent-Disposition: form-data; name=\"cover\"; filename=\"cover.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".utf8)
         body.append(jpeg)
         body.append(Data("\r\n--\(edge)--\r\n".utf8))

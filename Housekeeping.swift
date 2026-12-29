@@ -1,6 +1,6 @@
 import SwiftUI
 
-// Shelf's own vibrations, so Settings › Appearance › Reduce Haptics can turn them off in one place.
+// Talehold's own vibrations, so Settings › Appearance › Reduce Haptics can turn them off in one place.
 // Standard iOS controls (sliders, pickers, toggles) follow the iPhone's System Haptics setting instead.
 @MainActor enum Haptics {
     static var on: Bool { !Prefs.d.bool(forKey: "reduceHaptics") }
@@ -33,13 +33,13 @@ enum StorageTools {
         let support = URL.applicationSupportDirectory
         var total = size(of: support.appending(path: "live")) + size(of: support.appending(path: "transcribing"))
         let ebooks = support.appending(path: "ebooks")
-        for name in (try? FileManager.default.contentsOfDirectory(atPath: ebooks.path)) ?? [] where name.hasSuffix(".shelftranscript") {
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: ebooks.path)) ?? [] where name.hasSuffix(".taleholdtranscript") {
             total += size(of: ebooks.appending(path: name))
         }
         return total
     }
 
-    // Things Shelf learned about your books and can learn again: chapter lists, file lists for finding series,
+    // Things Talehold learned about your books and can learn again: chapter lists, file lists for finding series,
     // and the short list Siri uses. Never positions, bookmarks, edits, downloads or text.
     static func metadataFiles() -> [URL] {
         let support = URL.applicationSupportDirectory
@@ -78,21 +78,21 @@ struct StorageSettings: View {
                 NavigationLink { StorageView() } label: { LabeledContent("Downloads", value: fmt(sizes.downloads)) }
                 NavigationLink { EbookSettings() } label: { LabeledContent("Transcriptions", value: fmt(sizes.transcriptions)) }
             } header: { Text("Books on this iPhone") } footer: {
-                Text("Downloads are the audiobooks you saved to listen offline. Transcriptions are text Shelf has written out from the audio, for reading along and for Snap to Sentences.")
+                Text("Downloads are the audiobooks you saved to listen offline. Transcriptions are text Talehold has written out from the audio, for reading along and for Snap to Sentences.")
             }
             Section {
                 LabeledContent("Image cache", value: fmt(sizes.images))
                 Button("Clear Cache") { StorageTools.clearImageCache(); measure() }
                     .disabled(sizes.images == 0)
             } header: { Text("Cache") } footer: {
-                Text("Covers Shelf has already loaded, kept so they appear right away. Clearing them frees the space, and covers load again as you browse. Downloaded books keep their own covers.")
+                Text("Covers Talehold has already loaded, kept so they appear right away. Clearing them frees the space, and covers load again as you browse. Downloaded books keep their own covers.")
             }
             Section {
                 LabeledContent("Metadata", value: fmt(sizes.metadata))
                 Button("Clear Metadata", role: .destructive) { confirmMetadata = true }
                     .disabled(sizes.metadata == 0)
             } header: { Text("Metadata") } footer: {
-                Text("Chapter lists, the file lists Shelf uses to find series, and the book list Siri uses. They are loaded again from your server. Your positions, bookmarks, edits, downloads and text are not touched.")
+                Text("Chapter lists, the file lists Talehold uses to find series, and the book list Siri uses. They are loaded again from your server. Your positions, bookmarks, edits, downloads and text are not touched.")
             }
         }
         .navigationTitle("Storage").navigationBarTitleDisplayMode(.inline)
@@ -104,7 +104,7 @@ struct StorageSettings: View {
                 measure()
             }
         } message: {
-            Text("Shelf loads this again from your server, so it needs a connection. Books you downloaded as smaller copies get their chapters back the next time you play them online.")
+            Text("Talehold loads this again from your server, so it needs a connection. Books you downloaded as smaller copies get their chapters back the next time you play them online.")
         }
     }
 

@@ -40,11 +40,11 @@ struct NowPlayingActivity: Widget {
             } compactLeading: {
                 ActivityCover(data: s.cover).frame(width: 24)
             } compactTrailing: {
-                Image(systemName: s.playing ? "waveform" : "pause.fill").foregroundStyle(shelfColor(s.tint))
+                Image(systemName: s.playing ? "waveform" : "pause.fill").foregroundStyle(taleholdColor(s.tint))
             } minimal: {
-                Image(systemName: s.playing ? "headphones" : "pause.fill").foregroundStyle(shelfColor(s.tint))
+                Image(systemName: s.playing ? "headphones" : "pause.fill").foregroundStyle(taleholdColor(s.tint))
             }
-            .keylineTint(shelfColor(s.tint))
+            .keylineTint(taleholdColor(s.tint))
         }
     }
 }
@@ -65,7 +65,7 @@ private struct ChapterProgress: View {
                     ProgressView(value: min(max(state.elapsed / max(state.length, 1), 0), 1))
                 }
             }
-            .tint(shelfColor(state.tint))
+            .tint(taleholdColor(state.tint))
             // Time left in the chapter at your speed.
             Group {
                 if state.playing && state.end > state.start {

@@ -74,7 +74,7 @@ struct Server: Decodable, Identifiable {
         if let jpeg { r.httpBody = jpeg; r.setValue("image/jpeg", forHTTPHeaderField: "Content-Type") }
         r.setValue("application/json", forHTTPHeaderField: "Accept")
         r.setValue(clientID, forHTTPHeaderField: "X-Plex-Client-Identifier")
-        r.setValue("Shelf", forHTTPHeaderField: "X-Plex-Product")
+        r.setValue("Talehold", forHTTPHeaderField: "X-Plex-Product")
         let (d, res) = try await URLSession.shared.data(for: r)
         guard let h = res as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard 200..<300 ~= h.statusCode else { throw ServerError(status: h.statusCode) }
@@ -149,7 +149,7 @@ struct Server: Decodable, Identifiable {
     func signIn(open: (URL) -> Void) async throws {
         struct Pin: Decodable { let id: Int; let code: String; var authToken: String? }
         let pin = try JSONDecoder().decode(Pin.self, from: try await data(url(tv, "/api/v2/pins", ["strong": "true"]), method: "POST"))
-        open(URL(string: "https://app.plex.tv/auth#?clientID=\(clientID)&code=\(pin.code)&context%5Bdevice%5D%5Bproduct%5D=Shelf")!)
+        open(URL(string: "https://app.plex.tv/auth#?clientID=\(clientID)&code=\(pin.code)&context%5Bdevice%5D%5Bproduct%5D=Talehold")!)
         for _ in 0..<150 {
             try await Task.sleep(for: .seconds(2))
             let p: Pin? = try? await get(url(tv, "/api/v2/pins/\(pin.id)"))
@@ -286,7 +286,7 @@ struct Server: Decodable, Identifiable {
         // Plex merges two albums by one artist when they get the same name, so never allow that.
         if all.contains(where: { $0.id != id && $0.parentTitle == author && $0.title.caseInsensitiveCompare(title) == .orderedSame }) {
             LocalEdits.keepTitle(id, title)
-            throw TitleError(errorDescription: "kept in Shelf only: another book by this author has that name and Plex would merge them")
+            throw TitleError(errorDescription: "kept in Talehold only: another book by this author has that name and Plex would merge them")
         }
         var status = "unchanged"
         for attempt in 0..<3 {
@@ -301,7 +301,7 @@ struct Server: Decodable, Identifiable {
             } catch { status = error.localizedDescription }
         }
         LocalEdits.keepTitle(id, title)
-        throw TitleError(errorDescription: "kept in Shelf only. \(status)")
+        throw TitleError(errorDescription: "kept in Talehold only. \(status)")
     }
     // Each field is sent on its own, so one rejected field can't block the rest.
     func save(_ r: AudibleBook, to id: String) async throws -> String? {
@@ -565,7 +565,7 @@ struct Server: Decodable, Identifiable {
         guard base != nil, let key = track.Media?.first?.Part.first?.key else { throw URLError(.fileDoesNotExist) }
         var request = URLRequest(url: kbps > 0 ? smallCopy(track, kbps: kbps) : media(key))
         request.setValue(clientID, forHTTPHeaderField: "X-Plex-Client-Identifier")
-        request.setValue("Shelf", forHTTPHeaderField: "X-Plex-Product")
+        request.setValue("Talehold", forHTTPHeaderField: "X-Plex-Product")
         return request
     }
     // Smaller downloads: the server converts a track to one MP3 file.
@@ -573,13 +573,13 @@ struct Server: Decodable, Identifiable {
     // the Generic profile plus an MP3 target. The session is fixed per track, because Plex refuses (400) a second
     // session for a track it is already converting, which is what every retry used to do.
     private func smallCopyQuery(_ track: Item, kbps: Int) -> [String: String] {
-        let session = "shelf-\(clientID.prefix(8))-\(track.id)-\(kbps)"
+        let session = "talehold-\(clientID.prefix(8))-\(track.id)-\(kbps)"
         return [
             "path": "/library/metadata/\(track.id)", "mediaIndex": "0", "partIndex": "0", "offset": "0",
             "protocol": "http", "directPlay": "0", "directStream": "0", "directStreamAudio": "0", "hasMDE": "1",
             "musicBitrate": "\(kbps)", "maxAudioBitrate": "\(kbps)",
             "session": session, "X-Plex-Session-Identifier": session,
-            "X-Plex-Client-Identifier": clientID, "X-Plex-Product": "Shelf", "X-Plex-Version": "1.0",
+            "X-Plex-Client-Identifier": clientID, "X-Plex-Product": "Talehold", "X-Plex-Version": "1.0",
             "X-Plex-Platform": "Generic", "X-Plex-Client-Profile-Name": "Generic",
             "X-Plex-Client-Profile-Extra": "add-transcode-target(type=musicProfile&context=streaming&protocol=http&container=mp3&audioCodec=mp3)"
         ]

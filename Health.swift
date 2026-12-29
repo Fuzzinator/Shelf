@@ -1,6 +1,6 @@
 import SwiftUI
 
-// Settings › Advanced › Server tools › Library health. Reads through the books Shelf has already loaded and lists
+// Settings › Advanced › Server tools › Library health. Reads through the books Talehold has already loaded and lists
 // the ones with something worth fixing. Nothing here changes the server: tapping a book opens its details, and
 // pressing and holding it gives the usual book menu.
 

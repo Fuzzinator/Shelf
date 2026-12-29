@@ -299,7 +299,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
             Log.info(.playback, "Audio interrupted\(playing ? ", pausing" : "")")
             if playing { interrupted = true; pause() }
         case .ended:
-            Log.info(.playback, "Interruption ended (iOS says resume: \(options.contains(.shouldResume) ? "yes" : "no"), Shelf paused it: \(interrupted ? "yes" : "no"))")
+            Log.info(.playback, "Interruption ended (iOS says resume: \(options.contains(.shouldResume) ? "yes" : "no"), Talehold paused it: \(interrupted ? "yes" : "no"))")
             guard interrupted else { return }
             interrupted = false
             if options.contains(.shouldResume) { resume(interruption: true) }
@@ -344,7 +344,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         index = i; time = seconds; length = Double(tracks[i].duration ?? 0) / 1000
         nowPlaying()
     }
-    // Makes the screens and lock screen redraw, for playback that started while Shelf was in the background.
+    // Makes the screens and lock screen redraw, for playback that started while Talehold was in the background.
     func refresh() { let current = book; book = current; if current != nil { nowPlaying() } else { WidgetSync.shared.end(); WidgetSync.shared.refresh(self) } }
 
     private func tick(_ s: Double) {

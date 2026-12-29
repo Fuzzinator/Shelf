@@ -2,7 +2,7 @@ import SwiftUI
 import os
 import MetricKit
 
-// Shelf's own log, kept on the phone so there is something to look at when something goes wrong.
+// Talehold's own log, kept on the phone so there is something to look at when something goes wrong.
 //
 //   Log.info(.playback, "Started book \(id)")
 //   Log.error(.download, "Download failed: \(Log.describe(error))")
@@ -31,8 +31,8 @@ enum LogCategory: String {
 
 enum Log {
     static let limit = 768 * 1024   // bytes per file; two files are kept
-    private static let queue = DispatchQueue(label: "shelf.log", qos: .utility)
-    private static let system = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Shelf", category: "app")
+    private static let queue = DispatchQueue(label: "talehold.log", qos: .utility)
+    private static let system = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Talehold", category: "app")
 
     // Only touched on `queue`.
     private static var handle: FileHandle?
@@ -95,8 +95,8 @@ enum Log {
     // MARK: Files
 
     private static var folder: URL { URL.applicationSupportDirectory.appending(path: "Logs") }
-    private static var current: URL { folder.appending(path: "shelf.log") }
-    private static var old: URL { folder.appending(path: "shelf.old.log") }
+    private static var current: URL { folder.appending(path: "talehold.log") }
+    private static var old: URL { folder.appending(path: "talehold.old.log") }
 
     // On `queue` only.
     private static func append(_ line: String, at date: Date) {
@@ -219,14 +219,14 @@ enum Log {
         let bundle = Bundle.main
         let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
         let build = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
-        info(.app, "──── Session started · Shelf \(version) (\(build)) · iOS \(UIDevice.current.systemVersion) · \(machine) ────")
+        info(.app, "──── Session started · Talehold \(version) (\(build)) · iOS \(UIDevice.current.systemVersion) · \(machine) ────")
         switch d.string(forKey: "logLastState") {
         case "foreground":
             // Stopping from Xcode looks the same, so a debug build only notes it.
             #if DEBUG
-            warn(.app, "The last session ended while Shelf was open on screen. It may have crashed.")
+            warn(.app, "The last session ended while Talehold was open on screen. It may have crashed.")
             #else
-            critical(.app, "The last session ended while Shelf was open on screen. It probably crashed.")
+            critical(.app, "The last session ended while Talehold was open on screen. It probably crashed.")
             #endif
         case "background":
             info(.app, "The last session ended in the background (closed by you or by iOS).")
@@ -262,7 +262,7 @@ enum Log {
         let free = Downloads.freeBytes.formatted(.byteCount(style: .file))
         let net = Net.shared
         var lines = [
-            "App: Shelf \(version) (\(build))",
+            "App: Talehold \(version) (\(build))",
             "iOS: \(UIDevice.current.systemVersion)",
             "Device: \(machine)",
             "Locale: \(Locale.current.identifier)",
@@ -280,14 +280,14 @@ enum Log {
 
     // The log with the summary on top, written to a file that can be shared or attached.
     @MainActor static func exportFile() -> URL? {
-        let text = "Shelf log\nExported \(Date().formatted(date: .abbreviated, time: .standard))\n\n\(summary())\n\n──────── Log ────────\n\(contents())"
-        let name = "Shelf-log-\(Date().formatted(.iso8601.year().month().day())).txt"
+        let text = "Talehold log\nExported \(Date().formatted(date: .abbreviated, time: .standard))\n\n\(summary())\n\n──────── Log ────────\n\(contents())"
+        let name = "Talehold-log-\(Date().formatted(.iso8601.year().month().day())).txt"
         let url = URL.temporaryDirectory.appending(path: name)
         do { try text.write(to: url, atomically: true, encoding: .utf8); return url } catch { return nil }
     }
 }
 
-// Crashes, hangs and other problems iOS notices about Shelf, which it hands over a day or so later.
+// Crashes, hangs and other problems iOS notices about Talehold, which it hands over a day or so later.
 // Written into the log so they sit beside what the app was doing.
 final class Diagnostics: NSObject, MXMetricManagerSubscriber {
     static let shared = Diagnostics()
@@ -305,8 +305,8 @@ final class Diagnostics: NSObject, MXMetricManagerSubscriber {
             for h in p.hangDiagnostics ?? [] {
                 Log.warn(.app, "iOS reported a hang of \(Int(h.hangDuration.converted(to: .seconds).value)) s (app \(h.applicationVersion))")
             }
-            for _ in p.cpuExceptionDiagnostics ?? [] { Log.warn(.app, "iOS reported Shelf using too much processor time in the background") }
-            for _ in p.diskWriteExceptionDiagnostics ?? [] { Log.warn(.app, "iOS reported Shelf writing too much to storage") }
+            for _ in p.cpuExceptionDiagnostics ?? [] { Log.warn(.app, "iOS reported Talehold using too much processor time in the background") }
+            for _ in p.diskWriteExceptionDiagnostics ?? [] { Log.warn(.app, "iOS reported Talehold writing too much to storage") }
         }
     }
 }

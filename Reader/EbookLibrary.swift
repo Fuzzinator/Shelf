@@ -6,8 +6,8 @@ enum EbookError: LocalizedError {
     case notEpub, unreadable, unavailable, failed
     var errorDescription: String? {
         switch self {
-        case .notEpub: return "Shelf can’t read that kind of file. It reads EPUB, PDF, Word, FB2, RTF, HTML and text."
-        case .unreadable: return "Shelf couldn’t open that file. It may be damaged or locked."
+        case .notEpub: return "Talehold can’t read that kind of file. It reads EPUB, PDF, Word, FB2, RTF, HTML and text."
+        case .unreadable: return "Talehold couldn’t open that file. It may be damaged or locked."
         case .unavailable: return "This server has no EPUB for the book."
         case .failed: return "The download didn’t finish. Try again."
         }
@@ -46,7 +46,7 @@ enum EbookError: LocalizedError {
         let ext = source.pathExtension.lowercased()
         let name = UUID().uuidString + "." + ext
         let destination = folder.appending(path: name)
-        // A narrated book carries its own audio, often hundreds of megabytes. Shelf plays your audiobook, so it's left out.
+        // A narrated book carries its own audio, often hundreds of megabytes. Talehold plays your audiobook, so it's left out.
         if ext == "epub", let zip = EpubArchive(url: source), zip.audioBytes > 20_000_000 {
             try zip.writeCopy(to: destination, dropping: EpubArchive.isAudio)
         } else {
@@ -78,7 +78,7 @@ enum EbookError: LocalizedError {
         guard let url = server.ebookURL(book) else { throw EbookError.unavailable }
         let (temp, response) = try await URLSession.shared.download(from: url)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw EbookError.failed }
-        // Audiobookshelf says the format, and the file needs it for a name.
+        // Audiobooktalehold says the format, and the file needs it for a name.
         let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".epub")
         try FileManager.default.moveItem(at: temp, to: file)
         defer { try? FileManager.default.removeItem(at: file) }
@@ -228,7 +228,7 @@ struct EbookSetup: View {
 
 struct ReaderLaunch: Identifiable { let book: Item; let url: URL; var id: URL { url } }
 
-// Text Shelf is part of the way through making, or has been making as you listen. Not a finished ebook yet.
+// Text Talehold is part of the way through making, or has been making as you listen. Not a finished ebook yet.
 enum GeneratedText {
     enum Kind { case preprocessing(Double), live }
     struct Entry: Identifiable { let book: Item; let kind: Kind; var id: String { book.id + (isLive ? "-live" : "-pre") }
@@ -267,7 +267,7 @@ struct EbookSettings: View {
     private func detail(_ id: String) -> String {
         guard let url = library.url(for: id) else { return "" }
         let size = ((try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0)
-        let kind = url.pathExtension == "shelftranscript" ? "Made from the audio" : url.pathExtension.uppercased()
+        let kind = url.pathExtension == "taleholdtranscript" ? "Made from the audio" : url.pathExtension.uppercased()
         return kind + " · " + ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)
     }
 
@@ -275,7 +275,7 @@ struct EbookSettings: View {
         let books = store.all(downloads)
         let byID = Dictionary(books.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let linked = library.files.keys.sorted { (byID[$0]?.title ?? $0) < (byID[$1]?.title ?? $1) }
-        let generated = linked.filter { library.url(for: $0)?.pathExtension == "shelftranscript" }
+        let generated = linked.filter { library.url(for: $0)?.pathExtension == "taleholdtranscript" }
         let unfinished = GeneratedText.entries(books: books)
         let _ = refresh
         Form {
@@ -291,7 +291,7 @@ struct EbookSettings: View {
                 NavigationLink { OPDSServerEditor(server: OPDSServer()) } label: { Label("Add a server", systemImage: "plus.circle") }
                 Toggle("Link ebooks automatically", isOn: $auto)
             } header: { Text("Ebook servers") } footer: {
-                Text("Shelf can search Storyteller, Kavita, Calibre-Web, Komga and other OPDS servers for the ebook of a book. Storyteller’s read-along editions make the text follow the narration exactly. With automatic linking on, a close match is added when you open a book, on Wi-Fi.")
+                Text("Talehold can search Storyteller, Kavita, Calibre-Web, Komga and other OPDS servers for the ebook of a book. Storyteller’s read-along editions make the text follow the narration exactly. With automatic linking on, a close match is added when you open a book, on Wi-Fi.")
             }
             Section {
                 if linked.isEmpty { Text("No ebooks yet. Add one from a book’s page.").foregroundStyle(.secondary) }
@@ -327,7 +327,7 @@ struct EbookSettings: View {
                         if e.isLive { LiveText.shared.clear(e.book) } else { Transcriber.shared.abandon(e.book.id) }
                         refresh += 1
                     } }
-                } header: { Text("Text in progress") } footer: { Text("Text Shelf has started writing out from the audio. Swipe to delete it. To carry on, open the book’s ebook setup.") }
+                } header: { Text("Text in progress") } footer: { Text("Text Talehold has started writing out from the audio. Swipe to delete it. To carry on, open the book’s ebook setup.") }
             }
             if !linked.isEmpty {
                 Section {

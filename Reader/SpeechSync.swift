@@ -93,7 +93,7 @@ enum Hearing {
         case .synced(let n): return n > 1 ? "Synced to the narration." : "Synced."
         case .noSpeech: return "Couldn’t hear enough speech just now. Try again while it’s being read."
         case .noMatch: return "Couldn’t find those words in the text. This may be a different edition, or text the narrator skips."
-        case .needsPermission: return "Allow Speech Recognition for Shelf in iOS Settings to use this."
+        case .needsPermission: return "Allow Speech Recognition for Talehold in iOS Settings to use this."
         case .unavailable: return "This iPhone can’t recognize that language without the internet."
         case .noAudio: return "Couldn’t get the audio for this part of the book."
         }
@@ -193,8 +193,8 @@ enum Hearing {
     // Listens at regular points through a downloaded book, so the whole thing lines up.
     func scanBook(book: Item, player: Player, along: ReadAlong, locale: Locale) {
         guard !busy else { return }
-        guard player.book?.id == book.id else { say("Start the audiobook first, so Shelf knows its files."); return }
-        guard player.tracks.allSatisfy({ Downloads.local(book.id, $0) != nil }) else { say("Download the book first, so Shelf can listen without using data."); return }
+        guard player.book?.id == book.id else { say("Start the audiobook first, so Talehold knows its files."); return }
+        guard player.tracks.allSatisfy({ Downloads.local(book.id, $0) != nil }) else { say("Download the book first, so Talehold can listen without using data."); return }
         busy = true; progress = 0
         UIApplication.shared.isIdleTimerDisabled = true
         scan = Task {
@@ -255,7 +255,7 @@ struct SyncSection: View {
                 Stepper("Nudge by 2 seconds") { along.setLead(along.lead + 2); changed += 1 } onDecrement: { along.setLead(along.lead - 2); changed += 1 }
                 if along.lead != 0 { Button("Reset", role: .destructive) { along.setLead(0); changed += 1 } }
             } header: { Text("Introduction in the audio") } footer: {
-                Text("If the audiobook opens with an introduction, set where the book itself begins: let Shelf listen for it, or play to the first words and tap “The book starts here”. Or pick the file where the book begins. Shelf also tries to spot an introduction file by itself. Changing this forgets spots you marked.")
+                Text("If the audiobook opens with an introduction, set where the book itself begins: let Talehold listen for it, or play to the first words and tap “The book starts here”. Or pick the file where the book begins. Talehold also tries to spot an introduction file by itself. Changing this forgets spots you marked.")
             }
         }
         if !exact {
@@ -276,7 +276,7 @@ struct SyncSection: View {
             }
             if let status = sync.status { Text(status).font(.footnote).foregroundStyle(.secondary) }
         } header: { Text("Listening to the narration") } footer: {
-            Text("Shelf listens to a few seconds of the audiobook, on this iPhone, and finds those words in the text. Automatic sync does it every couple of minutes. “Prepare the whole book” does it all the way through a downloaded book, which takes a while, so keep Shelf open.")
+            Text("Talehold listens to a few seconds of the audiobook, on this iPhone, and finds those words in the text. Automatic sync does it every couple of minutes. “Prepare the whole book” does it all the way through a downloaded book, which takes a while, so keep Talehold open.")
         }
         }
     }

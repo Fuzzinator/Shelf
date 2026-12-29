@@ -180,7 +180,7 @@ struct BookInfoView: View {
     }
 }
 
-// Series that Shelf detected, offered as Plex collections.
+// Series that Talehold detected, offered as Plex collections.
 struct SuggestedView: View {
     @Environment(LibraryStore.self) private var store
     @State private var pick: Pick?
