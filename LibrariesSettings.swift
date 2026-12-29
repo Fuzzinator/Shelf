@@ -75,7 +75,7 @@ struct LibrariesSettings: View {
 
     // Looks for libraries that aren't listed yet. Anything new starts off.
     private func discover() async {
-        if busy || Prefs.offline { return }
+        if busy || Mode.offline { return }
         busy = true
         defer { busy = false }
         var failed: [String] = []
