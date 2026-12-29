@@ -1,7 +1,7 @@
 import SwiftUI
 
-// Sign in to an Audiobooktalehold server, pick a library, and switch to it.
-struct AudiobooktaleholdSignIn: View {
+// Sign in to an Audiobookshelf server, pick a library, and switch to it.
+struct AudiobookshelfSignIn: View {
     @Environment(LibraryStore.self) private var store
     @Environment(Player.self) private var player
     @Environment(Downloads.self) private var downloads
@@ -35,13 +35,13 @@ struct AudiobooktaleholdSignIn: View {
             if busy { ProgressView() }
             if let error { Text(error).foregroundStyle(.red) }
         }
-        .navigationTitle("Audiobooktalehold").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("Audiobookshelf").navigationBarTitleDisplayMode(.inline)
     }
     private func signIn() {
         Task {
             busy = true; error = nil
             do {
-                let found = try await store.audiobooktalehold.signIn(address: address, username: username, password: password)
+                let found = try await store.audiobookshelf.signIn(address: address, username: username, password: password)
                 serverID = found.serverID; libraries = found.libraries
                 password = ""
                 if libraries.isEmpty { error = "No audiobook libraries on this server." }
@@ -50,7 +50,7 @@ struct AudiobooktaleholdSignIn: View {
         }
     }
     private func pick(_ library: Library) {
-        guard let source = store.add(library, onAudiobooktalehold: serverID) else { return }
+        guard let source = store.add(library, onAudiobookshelf: serverID) else { return }
         // Signing in again to the library you're using just needs a reload.
         if source.id == store.sourceID && store.server.kind == source.kind { store.revision += 1 }
         else { switchLibrary(to: source, store: store, player: player, downloads: downloads) }

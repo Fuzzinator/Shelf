@@ -78,7 +78,7 @@ enum EbookError: LocalizedError {
         guard let url = server.ebookURL(book) else { throw EbookError.unavailable }
         let (temp, response) = try await URLSession.shared.download(from: url)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw EbookError.failed }
-        // Audiobooktalehold says the format, and the file needs it for a name.
+        // Audiobookshelf says the format, and the file needs it for a name.
         let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".epub")
         try FileManager.default.moveItem(at: temp, to: file)
         defer { try? FileManager.default.removeItem(at: file) }

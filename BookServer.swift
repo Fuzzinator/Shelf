@@ -9,11 +9,11 @@ import Foundation
 //   3. Give it its own sign-in screen. Signing in differs too much between servers to share.
 
 enum ServerKind: String, Codable {
-    case plex, audiobooktalehold, storyteller
+    case plex, audiobookshelf, storyteller
     var name: String {
         switch self {
         case .plex: return "Plex"
-        case .audiobooktalehold: return "Audiobooktalehold"
+        case .audiobookshelf: return "Audiobookshelf"
         case .storyteller: return "Storyteller"
         }
     }

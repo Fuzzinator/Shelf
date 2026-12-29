@@ -6,7 +6,7 @@ import Observation
 @MainActor @Observable final class LibraryStore {
     // Plex's own sign-in and server picking, for the setup screens.
     let plex: PlexServer
-    let audiobooktalehold = AudiobooktaleholdServer()
+    let audiobookshelf = AudiobookshelfServer()
     let storyteller = StorytellerServer()
     // Whatever's serving the current library. Every request for books, audio or progress goes through this.
     private(set) var server: any BookServer
@@ -97,8 +97,8 @@ import Observation
             p.use(s)
             p.addressChanged = { [weak self] id, base, token in self?.moved(id, to: base, token: token) }
             return p
-        case .audiobooktalehold:
-            let a = AudiobooktaleholdServer(); a.detached = true; a.use(s); return a
+        case .audiobookshelf:
+            let a = AudiobookshelfServer(); a.detached = true; a.use(s); return a
         case .storyteller:
             let t = StorytellerServer(); t.detached = true; t.use(s); return t
         }
@@ -107,7 +107,7 @@ import Observation
     private func implementation(for kind: ServerKind) -> any BookServer {
         switch kind {
         case .plex: return plex
-        case .audiobooktalehold: return audiobooktalehold
+        case .audiobookshelf: return audiobookshelf
         case .storyteller: return storyteller
         }
     }
@@ -142,9 +142,9 @@ import Observation
         known = [:]; searchText = [:]; collected = []; collectionBooks = []; collectionNames = []; collectionKeys = []; suggestions = []; authorNames = [:]; languages = [:]
         mergeIfNeeded()
     }
-    // Adds (or refreshes) an Audiobooktalehold library after signing in. The caller switches to it.
-    func add(_ library: Library, onAudiobooktalehold id: String) -> Source? {
-        guard let s = audiobooktalehold.source(library, on: id) else { return nil }
+    // Adds (or refreshes) an Audiobookshelf library after signing in. The caller switches to it.
+    func add(_ library: Library, onAudiobookshelf id: String) -> Source? {
+        guard let s = audiobookshelf.source(library, on: id) else { return nil }
         if let i = sources.firstIndex(where: { $0.id == s.id }) { sources[i] = s } else { sources.append(s) }
         return s
     }
@@ -156,7 +156,7 @@ import Observation
     }
     func signOut() {
         plex.signOut()
-        audiobooktalehold.signOut()
+        audiobookshelf.signOut()
         storyteller.signOut()
         server = plex
         sources = []

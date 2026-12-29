@@ -67,7 +67,7 @@ struct SetupView: View {
                 }
                 if libraries.isEmpty {
                     Section {
-                        NavigationLink("Sign in to Audiobooktalehold") { AudiobooktaleholdSignIn() }
+                        NavigationLink("Sign in to Audiobookshelf") { AudiobookshelfSignIn() }
                         NavigationLink("Sign in to Storyteller") { StorytellerSignIn() }
                     }
                 }
@@ -885,7 +885,7 @@ struct AddSourceView: View {
             List {
                 if picked == nil {
                     Section {
-                        NavigationLink("Audiobooktalehold server") { AudiobooktaleholdSignIn { dismiss() } }
+                        NavigationLink("Audiobookshelf server") { AudiobookshelfSignIn { dismiss() } }
                         NavigationLink("Storyteller server") { StorytellerSignIn { dismiss() } }
                         NavigationLink("Storyteller, for ebooks only") {
                             OPDSServerEditor(server: { var s = OPDSServer(); s.kind = .storyteller; return s }())

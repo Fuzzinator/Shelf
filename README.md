@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  An iPhone app for listening to the audiobooks on your Plex, Audiobooktalehold or Storyteller server.
+  An iPhone app for listening to the audiobooks on your Plex, Audiobookshelf or Storyteller server.
 </p>
 
 <p align="center">
@@ -52,9 +52,9 @@ phone and your server.
 - Live Activity on the lock screen and Dynamic Island, plus home screen and lock screen widgets
 - Car mode: giant buttons, dark screen, screen stays on
 - iPad layout: a sidebar, a full-screen two-column player, and a two-column book page
-- A reading list: add books from any menu, see it on Home and as a Library filter, and manage it in Settings. Kept on the server as a playlist, on both Audiobooktalehold and Plex
+- A reading list: add books from any menu, see it on Home and as a Library filter, and manage it in Settings. Kept on the server as a playlist, on both Audiobookshelf and Plex
 - Storyteller as a library: listen to its audiobooks (streamed or downloaded), with series, collections and chapters, and keep your place in step with Storyteller. Editing and the reading list stay on the phone or in Storyteller
-- Read along: open an ebook linked to a book and follow the narration with the current sentence highlighted. Reads EPUB, PDF, Word (.docx), FB2, RTF, HTML and text. Ebooks come from Audiobooktalehold, from Storyteller, or OPDS servers such as Kavita, Calibre-Web and Komga (found by title, optionally linked automatically), or from a file you choose
+- Read along: open an ebook linked to a book and follow the narration with the current sentence highlighted. Reads EPUB, PDF, Word (.docx), FB2, RTF, HTML and text. Ebooks come from Audiobookshelf, from Storyteller, or OPDS servers such as Kavita, Calibre-Web and Komga (found by title, optionally linked automatically), or from a file you choose
 - If the audiobook opens with an introduction, set where the text starts (by ear, or by having Talehold listen for it) in the reader’s text settings
 - Collections: books in a series are in series order, and can be dragged into your own order
 - Read-along sync by listening: Talehold transcribes short clips of the audiobook on the phone and finds those words in the text, to correct the estimate. Runs on request, automatically every couple of minutes, or across a whole downloaded book
@@ -115,7 +115,7 @@ phone and your server.
 <td valign="top">
 
 ### Server tools (owners only)
-- Scan library: tell Plex or Audiobooktalehold to look for new files, then reload when it's done
+- Scan library: tell Plex or Audiobookshelf to look for new files, then reload when it's done
 - Library health: lists books with no cover, description, author or narrator, possible duplicates, and gaps in file numbering
 - Suggested collections: Talehold spots series in your library and makes them into Plex collections in one tap
 - Fix bad matches using Audible, Apple Books or Open Library
@@ -231,7 +231,7 @@ It's all SwiftUI, with no third-party packages.
 | --- | --- |
 | `BookServer.swift` | What the app needs from any audiobook server, and how to add a new kind |
 | `PlexServer.swift` | Plex: sign in, servers, libraries and API calls |
-| `AudiobooktaleholdServer.swift`, `AudiobooktaleholdViews.swift` | Audiobooktalehold: sign in and API calls |
+| `AudiobookshelfServer.swift`, `AudiobookshelfViews.swift` | Audiobookshelf: sign in and API calls |
 | `LibraryStore.swift` | The library in use, and which server type answers for it |
 | `Models.swift`, `LocalEdits.swift` | Books and files as the app sees them, and changes kept only on the phone |
 | `Player.swift` | Playback, saved positions, sleep timer, auto-downloading |
