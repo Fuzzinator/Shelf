@@ -12,7 +12,35 @@ import Observation
     private(set) var server: any BookServer
 
     var sources: [Source] = UserDefaults.standard.data(forKey: "sources").flatMap { try? JSONDecoder().decode([Source].self, from: $0) } ?? [] {
-        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(sources), forKey: "sources") }
+        didSet {
+            UserDefaults.standard.set(try? JSONEncoder().encode(sources), forKey: "sources")
+            let on = Set(sources.map(\.id))
+            if offSources.contains(where: { on.contains($0.id) }) { offSources.removeAll { on.contains($0.id) } }
+        }
+    }
+    // Libraries you know about but have turned off. Nothing is loaded from these.
+    var offSources: [Source] = UserDefaults.standard.data(forKey: "offSources").flatMap { try? JSONDecoder().decode([Source].self, from: $0) } ?? [] {
+        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(offSources), forKey: "offSources") }
+    }
+    // Remembers a library found on a server, leaving it off.
+    func discovered(_ s: Source) {
+        if sources.contains(where: { $0.id == s.id }) { return }
+        if let i = offSources.firstIndex(where: { $0.id == s.id }) { offSources[i] = s } else { offSources.append(s) }
+    }
+    // Turns libraries on or off. At least one always stays on.
+    func setEnabled(_ list: [Source], _ on: Bool) {
+        let ids = Set(list.map(\.id))
+        if on {
+            let have = Set(sources.map(\.id))
+            sources += list.filter { !have.contains($0.id) }
+        } else {
+            let removed = sources.filter { ids.contains($0.id) }
+            let kept = sources.filter { !ids.contains($0.id) }
+            if removed.isEmpty || kept.isEmpty { return }
+            sources = kept
+            offSources += removed
+        }
+        mergeIfNeeded()
     }
     var sourceID: String { server.serverID + "/" + server.libraryID }
     var serverGroups: [String] { sources.map(\.server).reduce(into: []) { if !$0.contains($1) { $0.append($1) } } }
@@ -132,6 +160,7 @@ import Observation
         storyteller.signOut()
         server = plex
         sources = []
+        offSources = []
         ["serverKind", "activeServer", "merged", "mergedTags", "mergedDone"].forEach { UserDefaults.standard.removeObject(forKey: $0) }
     }
 

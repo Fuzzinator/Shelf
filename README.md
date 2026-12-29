@@ -109,7 +109,7 @@ phone and your server.
 - A–Z scrubber down the side of Library and Collections
 - Search by title, author, collection or file name
 - Continue listening, recently added, finished
-- Works with more than one server or library, and keeps them separate
+- Works with more than one server or library, each switched on or off in Settings › Libraries
 
 </td>
 <td valign="top">

@@ -89,8 +89,7 @@ struct SettingsView: View {
                         SettingIcon(symbol: "books.vertical.fill", color: .accentColor)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Libraries").font(.headline)
-                            Text(["Current: " + (store.current?.libraryTitle ?? "Library"), store.current?.serverName ?? ""]
-                                .filter { !$0.isEmpty }.joined(separator: " · "))
+                            Text(store.sources.count == 1 ? "1 library on" : "\(store.sources.count) libraries on")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -385,37 +384,6 @@ struct AppearanceSettings: View {
             }
         }
         .navigationTitle("Appearance").navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-struct LibrariesSettings: View {
-    @Environment(LibraryStore.self) private var store
-    @Environment(Player.self) private var player
-    @Environment(Downloads.self) private var downloads
-    @State private var adding = false
-    var body: some View {
-        Form {
-            Section {
-                ForEach(store.sources) { s in
-                    Button { switchLibrary(to: s, store: store, player: player, downloads: downloads) } label: {
-                        HStack {
-                            VStack(alignment: .leading) {
-                                Text(s.libraryTitle).foregroundStyle(.primary)
-                                Text(s.serverName).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if s.id == store.sourceID { Image(systemName: "checkmark") }
-                        }
-                    }
-                    .swipeActions { if s.id != store.sourceID { Button("Remove", role: .destructive) { store.sources.removeAll { $0.id == s.id }; store.mergeIfNeeded() } } }
-                }
-                Button("Add a library or server") { adding = true }
-            } footer: {
-                Text("With more than one library, they all appear together. Swipe left to remove one; its downloads stay in case you add it again.")
-            }
-        }
-        .navigationTitle("Libraries").navigationBarTitleDisplayMode(.inline)
-        .sheet(isPresented: $adding) { AddSourceView() }
     }
 }
 
