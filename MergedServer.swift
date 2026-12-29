@@ -22,7 +22,7 @@ import Foundation
         return p.count == 2 ? (p[0], p[1]) : ("", id)
     }
     private var all: [(tag: String, source: Source, server: any BookServer)] {
-        store.sources.map { s in
+        store.sources.map { s -> (tag: String, source: Source, server: any BookServer) in
             let t = Self.tag(for: s.id)
             let child = children[t] ?? store.detached(s)
             children[t] = child
