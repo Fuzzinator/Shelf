@@ -12,6 +12,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     var length = 0.0
     var playing = false
     private var waiting = false     // the audio player has nothing to play yet
+    @ObservationIgnored private var waitingSince: Date?
     private var preparing = false   // asking the server something before playback can start
     var buffering: Bool { preparing || (playing && waiting) }
     @ObservationIgnored private var statusWatch: NSKeyValueObservation?
@@ -82,7 +83,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         try? AVAudioSession.sharedInstance().setSupportsMultichannelContent(true)
         statusWatch = av.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] player, _ in
             let stalled = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
-            Task { @MainActor in self?.waiting = stalled }
+            Task { @MainActor in self?.stalledChanged(stalled) }
         }
         av.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] t in
             MainActor.assumeIsolated { self?.tick(t.seconds) }
@@ -180,6 +181,19 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
             offset += length
         }
         return nil
+    }
+    // Notes in the log how long each wait for audio lasted, and why, to find out what's slow.
+    private func stalledChanged(_ stalled: Bool) {
+        waiting = stalled
+        if stalled {
+            if waitingSince == nil { waitingSince = Date() }
+        } else if let since = waitingSince {
+            waitingSince = nil
+            let local = (av.currentItem?.asset as? AVURLAsset)?.url.isFileURL == true
+            let bitrate: Double = av.currentItem?.accessLog()?.events.last?.observedBitrate ?? 0
+            let seconds = String(format: "%.1f", -since.timeIntervalSinceNow)
+            Log.info(.playback, "Waited \(seconds) s for audio (\(local ? "downloaded" : "streamed"), \(Net.shared.expensive ? "mobile data" : "Wi-Fi"), \(Int(max(bitrate, 0) / 1000)) kbps seen)")
+        }
     }
     func load(_ i: Int, at seconds: Double = 0) {
         guard let server = store?.server, tracks.indices.contains(i) else { return }

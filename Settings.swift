@@ -7,7 +7,7 @@ enum Prefs {
     static func register() {
         d.register(defaults: ["cellStream": true, "cellQuality": 0, "cellDownloads": false, "skipBack": 15,
                               "skipForward": 30, "speed": 1.0, "syncProgress": true,
-                              "chapterTime": false, "lockTimeLeft": false, "lockSlider": true,
+                              "chapterTime": true, "lockTimeLeft": false, "lockSlider": true,
                               "autoRewindResume": true, "autoRewindInterrupt": 3, "snapSentences": false,
                               "autoRefresh": true, "reduceHaptics": false,
                               "downloadQuality": 0, "removeFinished": false, "offline": false, "lowData": false,
@@ -199,7 +199,7 @@ struct PlaybackSettings: View {
     @Environment(Player.self) private var player
     @AppStorage("skipBack") private var back = 15
     @AppStorage("skipForward") private var forward = 30
-    @AppStorage("chapterTime") private var chapterTime = false
+    @AppStorage("chapterTime") private var chapterTime = true
     @AppStorage("lockTimeLeft") private var lockTimeLeft = false
     @AppStorage("lockSlider") private var lockSlider = true
     @AppStorage("autoRewindResume") private var rewindOnResume = true

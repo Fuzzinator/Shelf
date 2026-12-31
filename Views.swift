@@ -694,6 +694,12 @@ struct NowPlayingView: View {
                 HStack {
                     Text(clock(elapsed)); Spacer(); Text("-" + clock(shown.length - elapsed))
                 }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                // The bar covers one chapter, so say where that leaves you in the book.
+                if player.usesChapterTime && player.bookDuration > 0 {
+                    let done = Int(min(max((player.bookSeconds ?? 0) / player.bookDuration, 0), 1) * 100)
+                    Text(timeLeftText(player.bookLeftAtSpeed) + " in book · \(done)%")
+                        .font(.footnote.monospacedDigit()).foregroundStyle(.secondary).padding(.top, 4)
+                }
             }
             transport
             extras
