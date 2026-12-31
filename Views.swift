@@ -271,7 +271,7 @@ struct LibraryView: View {
             Button("Turn On Offline Mode") { Prefs.d.set(true, forKey: "offlineFromPrompt"); offline = true }
             Button("Not Now", role: .cancel) {}
         } message: {
-            Text("Talehold can’t reach the internet or your server. Offline mode shows your downloaded books and stops trying to connect. You can change it any time in Settings.")
+            Text("Talehold can’t reach the internet. Offline mode shows your downloaded books and stops trying to connect. You can change it any time in Settings.")
         }
         .alert("You’re back online", isPresented: $askOnline) {
             Button("Turn Off Offline Mode") { offline = false }
@@ -352,10 +352,13 @@ struct LibraryView: View {
             // Low data mode keeps the one it already has.
             if !Mode.lowData, let fresh = try? await store.freshPaths() { paths = fresh; publish() }
         } catch {
+            // A load that was replaced by a newer one hasn't failed.
+            if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled { return }
             // A reply the app can't read means the server and Talehold disagree about the format; that's a bug, not a bad connection.
             if error is DecodingError { Log.critical(.library, "Couldn’t read the library the server sent: \(error)") }
             else { Log.error(.library, "Loading the library failed: \(Log.describe(error))") }
-            if !offline && !offerOffline() { player.notice = "Can’t reach your server. Downloaded books still play." }
+            // Only say "offline" when the phone really is. Otherwise it's the server that didn't answer.
+            if !offline && (Net.shared.online || !offerOffline()) { player.notice = "Can’t reach your server. Downloaded books still play." }
         }
         loading = false
         await store.server.refreshAccount()

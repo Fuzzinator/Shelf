@@ -13,6 +13,9 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     var playing = false
     private var waiting = false     // the audio player has nothing to play yet
     @ObservationIgnored private var waitingSince: Date?
+    @ObservationIgnored private var watchdog: Task<Void, Never>?
+    @ObservationIgnored private var retried = false   // already looked for a new address for this stall
+    @ObservationIgnored private var pauses = 0        // lets a delayed start see you pressed pause meanwhile
     private var preparing = false   // asking the server something before playback can start
     var buffering: Bool { preparing || (playing && waiting) }
     @ObservationIgnored private var statusWatch: NSKeyValueObservation?
@@ -186,13 +189,40 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     private func stalledChanged(_ stalled: Bool) {
         waiting = stalled
         if stalled {
-            if waitingSince == nil { waitingSince = Date() }
+            if waitingSince == nil { waitingSince = Date(); watchStream() }
         } else if let since = waitingSince {
+            watchdog?.cancel()
             waitingSince = nil
+            if playing, av.currentItem?.status == .failed { return streamFailed() }
             let local = (av.currentItem?.asset as? AVURLAsset)?.url.isFileURL == true
             let bitrate: Double = av.currentItem?.accessLog()?.events.last?.observedBitrate ?? 0
             let seconds = String(format: "%.1f", -since.timeIntervalSinceNow)
             Log.info(.playback, "Waited \(seconds) s for audio (\(local ? "downloaded" : "streamed"), \(Net.shared.expensive ? "mobile data" : "Wi-Fi"), \(Int(max(bitrate, 0) / 1000)) kbps seen)")
+        }
+    }
+    private func streamFailed() {
+        Log.error(.playback, "The audio failed to load in book \(book?.id ?? "?"): \(Log.describe(av.currentItem?.error))")
+        pause(); notice = "Couldn’t load the audio. Press play to try again."
+    }
+    // A stream that never arrives usually means the server's address is out of date (home, away, or a new one).
+    // Look the server up again and retry once, then stop and say so instead of spinning for ever.
+    private func watchStream() {
+        watchdog?.cancel()
+        watchdog = Task {
+            for attempt in (retried ? 2 : 1)...2 {
+                try? await Task.sleep(for: .seconds(attempt == 1 ? 12 : 30))
+                guard !Task.isCancelled, playing, waiting, let server = store?.server,
+                      let url = (av.currentItem?.asset as? AVURLAsset)?.url, !url.isFileURL else { return }
+                Log.warn(.playback, "Still no audio from \(url.host ?? "?"):\(url.port ?? 0), attempt \(attempt): \(Log.describe(av.currentItem?.error))")
+                if attempt == 1 {
+                    retried = true
+                    await server.validate(force: true)
+                    guard !Task.isCancelled, playing, waiting else { return }
+                    load(index, at: time)
+                }
+            }
+            pause()
+            notice = "Couldn’t get audio from your server. Check that it’s reachable, then press play to try again."
         }
     }
     func load(_ i: Int, at seconds: Double = 0) {
@@ -244,7 +274,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         guard !renewing, let server = store?.server else { return }
         renewing = true
         if thenPlay { preparing = true }
-        let id = book?.id, old = linkExpiry
+        let id = book?.id, old = linkExpiry, asked = pauses
         Task {
             await server.renewLinks()
             renewing = false
@@ -257,7 +287,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
             } else {
                 linkExpiry = Date().addingTimeInterval(120)   // couldn't renew; try again shortly
             }
-            if thenPlay { resume() }
+            if thenPlay && pauses == asked { resume() }
         }
     }
     private var linkExpiring: Bool { linkExpiry.map { $0.timeIntervalSinceNow < 60 } ?? false }
@@ -268,10 +298,11 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         if let since = pausedAt, since.timeIntervalSinceNow < -300, let book, let store {
             pausedAt = nil
             preparing = true
+            let asked = pauses
             Task {
                 await catchUp(book, store: store, wait: 3)
                 preparing = false
-                if self.book?.id == book.id { resume(interruption: interruption) }
+                if self.book?.id == book.id && pauses == asked { resume(interruption: interruption) }
             }
             return
         }
@@ -290,6 +321,8 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     }
     func pause() {
         let was = playing
+        retried = false
+        pauses += 1; preparing = false
         av.pause(); av.volume = 1; playing = false; paused = true; save()
         updateShake()
         Stats.shared.stopped()
@@ -297,7 +330,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         if was { pausedAt = Date(); lastPlayed = Date(); report(.paused); CloudSync.shared.later() }
         nowPlaying()
     }
-    func toggle() { playing ? pause() : resume() }
+    func toggle() { playing || preparing ? pause() : resume() }
     // With Snap to Sentences on, a skip lands at the start of a sentence, and a skip forward never lands behind you.
     func skip(_ s: Double) {
         let target = min(max(time + s, 0), max(length - 1, 0))
@@ -380,6 +413,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
             pause(); notice = "Playback stopped. Press play to retry."; return
         }
         time = s
+        retried = false
         Stats.shared.tick()
         if linkExpiring { renewLink(thenPlay: false) }
         ticks += 1

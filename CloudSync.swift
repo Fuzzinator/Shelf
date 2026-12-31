@@ -86,7 +86,9 @@ import Security
         }
 
         let domain = d.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "") ?? [:]
-        var changed = false
+        // After the first sync, something new on this device is a real change, not leftover old data.
+        let seeded = shadow["_seeded"] != nil
+        var changed = false, libraryChanged = false
         for (cloudKey, localKey) in names {
             let remote = unpack(kv.data(forKey: cloudKey))
             let base = entries(shadow[cloudKey])
@@ -96,7 +98,7 @@ import Security
                 let now = Date().timeIntervalSince1970
                 for (id, v) in local.values {
                     if let old = mine[id], same(old.v, v) { continue }
-                    mine[id] = Entry(t: base == nil ? 0 : now, v: v)   // on first sync, iCloud wins
+                    mine[id] = Entry(t: base == nil && !seeded ? 0 : now, v: v)   // on first sync, iCloud wins
                 }
                 for (id, old) in mine where local.values[id] == nil && !(old.v is NSNull) {
                     mine[id] = Entry(t: now, v: NSNull())
@@ -118,17 +120,20 @@ import Security
             if apply {
                 let current = local?.values ?? [:]
                 let wanted = merged.filter { !($0.value.v is NSNull) }.mapValues { $0.v }
-                if !same(current, wanted) { write(wanted, form: form, key: localKey); changed = true }
+                if !same(current, wanted) { write(wanted, form: form, key: localKey); changed = true
+                    let name = String(localKey.split(separator: "@").first ?? "")
+                    if ["hidden", "authors", "titles", "bookLanguages", "skippedMatches"].contains(name) { libraryChanged = true } }
                 shadow[cloudKey] = json(merged)
             } else {
                 shadow[cloudKey] = json(mine)
             }
         }
+        shadow["_seeded"] = true
         try? JSONSerialization.data(withJSONObject: shadow).write(to: shadowURL, options: .atomic)
-        if changed { refresh() }
+        if changed { refresh(reloadLibrary: libraryChanged) }
     }
 
-    private func refresh() {
+    private func refresh(reloadLibrary: Bool) {
         let player = Services.player
         let queue = player.queue
         let loaded = player.book?.id
@@ -142,7 +147,7 @@ import Security
         Stats.shared.reload()
         EbookLibrary.shared.reload()
         ReadingList.shared.reload()
-        Services.store.cloudRefresh()
+        Services.store.cloudRefresh(reload: reloadLibrary)
     }
 
     // Each saved value becomes a set of entries, so two devices can change different books without clashing.
