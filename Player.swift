@@ -17,7 +17,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     @ObservationIgnored private var retried = false   // already looked for a new address for this stall
     @ObservationIgnored private var pauses = 0        // lets a delayed start see you pressed pause meanwhile
     private var preparing = false   // asking the server something before playback can start
-    var buffering: Bool { preparing || (playing && waiting) }
+    var buffering: Bool { preparing || (playing && (waiting || seeking)) }
     @ObservationIgnored private var statusWatch: NSKeyValueObservation?
     var defaultSpeed = Prefs.d.float(forKey: "speed")
     var bookPrefs: [String: BookPrefs] = Player.stored("bookPrefs")
@@ -50,6 +50,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     func reload() { if book != nil { let since = pausedAt; load(index, at: time); pausedAt = since } }
     private var target: Double?   // latest requested position
     private var seeking = false
+    @ObservationIgnored private var seekWatch: Task<Void, Never>?
     private var generation = 0
     var sleepAt: Date?
     var sleepAtChapterEnd = false
@@ -267,7 +268,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         av.replaceCurrentItem(with: item)
         generation += 1; seeking = false
         seek(seconds)
-        if playing { av.rate = speed }
+        if playing && !seeking { av.rate = speed }
     }
     // Signs in again and reopens the stream at the same place, before the old link stops working.
     private func renewLink(thenPlay: Bool) {
@@ -316,7 +317,9 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         lastPlayed = nil
         do { try AVAudioSession.sharedInstance().setActive(true) }
         catch { Log.warn(.playback, "Couldn’t activate the audio session: \(Log.describe(error))") }
-        av.rate = speed; playing = true; nowPlaying()
+        playing = true
+        if seeking { chase() } else { av.rate = speed }   // never play from the wrong place while still getting there
+        nowPlaying()
         updateShake()
     }
     func pause() {
@@ -368,20 +371,42 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     // Only one seek runs at a time; rapid scrubbing just moves the target.
     func seek(_ s: Double) {
         time = s; target = s; lastChapter = nil
-        if !seeking { chase() }
+        chase()
         nowPlaying()
     }
     private func chase() {
         guard let s = target, av.currentItem != nil else { return }
         seeking = true
-        let started = generation
+        av.pause()   // otherwise a stream plays from its beginning until the jump lands
+        let started = generation, asked = Date()
         let slack = CMTime(seconds: 0.5, preferredTimescale: 600)
-        av.seek(to: CMTime(seconds: s, preferredTimescale: 600), toleranceBefore: slack, toleranceAfter: slack) { [weak self] _ in
+        av.seek(to: CMTime(seconds: s, preferredTimescale: 600), toleranceBefore: slack, toleranceAfter: slack) { [weak self] done in
             Task { @MainActor in
-                guard let self, self.generation == started else { return }
-                if self.target != s { self.chase() }
-                else { self.seeking = false; if self.playing { self.av.rate = self.speed } }
+                guard let self, self.generation == started, self.target == s else { return }
+                if done {
+                    self.seeking = false; self.seekWatch?.cancel()
+                    let took = Date().timeIntervalSince(asked)
+                    if took > 3 { Log.info(.playback, "Jumping to \(Int(s)) s took \(Int(took)) s") }
+                    if self.playing { self.av.rate = self.speed }
+                } else {
+                    // Not there, so don't count from here. Try again shortly.
+                    try? await Task.sleep(for: .seconds(1))
+                    if self.generation == started, self.target == s, self.av.currentItem?.status != .failed { self.chase() }
+                }
             }
+        }
+        watchSeek(s)
+    }
+    private func watchSeek(_ s: Double) {
+        seekWatch?.cancel()
+        seekWatch = Task {
+            try? await Task.sleep(for: .seconds(45))
+            guard !Task.isCancelled, playing, seeking, target == s else { return }
+            let file = tracks.indices.contains(index) ? tracks[index].Media?.first?.Part.first?.key : nil
+            let kind = file.map { ($0 as NSString).pathExtension } ?? "?"
+            Log.warn(.playback, "Couldn’t jump to \(Int(s)) s in a \(kind) stream: \(Log.describe(av.currentItem?.error))")
+            pause()
+            notice = "Your server is taking too long to reach that spot. Downloading the book should fix it."
         }
     }
     // Changing speed in the player sticks to that book. The default is set in Settings.
