@@ -510,7 +510,7 @@ struct ReadAlongBar: View {
                 Spacer()
                 Button(action: dismissTap) { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }.accessibilityLabel("Dismiss")
             } else if listening {
-                Button { player.toggle() } label: { Image(systemName: player.playing ? "pause.fill" : "play.fill").font(.title3).frame(width: 36, height: 36) }
+                Button { player.toggle() } label: { Image(systemName: player.playing ? "pause.fill" : "play.fill").font(.title3).buffering(player.buffering).frame(width: 36, height: 36) }
                     .accessibilityLabel(player.playing ? "Pause" : "Play")
                 Text(player.span.title).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
                 Spacer()

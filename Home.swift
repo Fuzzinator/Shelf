@@ -605,8 +605,13 @@ struct SimpleResumeCard: View {
                 else { starting = true; Task { try? await Services.start(book); starting = false } }
             } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: playing ? "pause.fill" : "play.fill")
-                    Text(playing ? "Pause" : "Resume")
+                    if starting || (loaded && player.buffering) {
+                        ProgressView().tint(.white)
+                        Text("Buffering…")
+                    } else {
+                        Image(systemName: playing ? "pause.fill" : "play.fill")
+                        Text(playing ? "Pause" : "Resume")
+                    }
                 }.font(.title2.weight(.semibold)).frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent).controlSize(.extraLarge).disabled(starting)

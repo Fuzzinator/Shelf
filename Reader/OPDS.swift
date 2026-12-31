@@ -54,6 +54,9 @@ struct OPDSServer: Codable, Identifiable, Hashable {
     private init() {
         list = UserDefaults.standard.data(forKey: "opdsServers").flatMap { try? JSONDecoder().decode([OPDSServer].self, from: $0) } ?? []
     }
+    func reload() {
+        list = UserDefaults.standard.data(forKey: "opdsServers").flatMap { try? JSONDecoder().decode([OPDSServer].self, from: $0) } ?? []
+    }
     func save(_ server: OPDSServer) {
         if let i = list.firstIndex(where: { $0.id == server.id }) { list[i] = server } else { list.append(server) }
         persist()

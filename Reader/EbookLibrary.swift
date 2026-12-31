@@ -61,12 +61,19 @@ enum EbookError: LocalizedError {
         files[book.id] = name
         if ext == "pdf" { Task.detached(priority: .utility) { _ = PDFText.hasText(destination) } }
         save()
+        CloudSync.shared.later()
     }
-    func remove(_ id: String) {
+    // `everywhere` also removes it from your other devices; signing out leaves them alone.
+    func remove(_ id: String, everywhere: Bool = true) {
+        if everywhere, let name = files[id] {
+            let gone = UserDefaults.standard.stringArray(forKey: "ebookGone") ?? []
+            UserDefaults.standard.set(gone + [name], forKey: "ebookGone")
+            CloudSync.shared.later()
+        }
         if let url = url(for: id) { try? FileManager.default.removeItem(at: url); PDFText.removeCaches(url) }
         if files.removeValue(forKey: id) != nil { save() }
     }
-    func removeAll() { for id in Array(files.keys) { remove(id) } }
+    func removeAll(everywhere: Bool = true) { for id in Array(files.keys) { remove(id, everywhere: everywhere) } }
     var size: Int64 {
         files.values.reduce(0) { total, name in
             total + Int64((try? FileManager.default.attributesOfItem(atPath: folder.appending(path: name).path)[.size] as? Int) ?? 0)
@@ -331,7 +338,7 @@ struct EbookSettings: View {
             }
             if !linked.isEmpty {
                 Section {
-                    if !generated.isEmpty { Button("Delete text made from audio (\(generated.count))", role: .destructive) { generated.forEach(library.remove); refresh += 1 } }
+                    if !generated.isEmpty { Button("Delete text made from audio (\(generated.count))", role: .destructive) { generated.forEach { library.remove($0) }; refresh += 1 } }
                     Button("Remove all ebooks", role: .destructive) { confirm = true }
                 }
             }

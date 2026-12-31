@@ -65,6 +65,7 @@ struct SettingsView: View {
     @Environment(LibraryStore.self) private var store
     @Environment(Player.self) private var player
     @Environment(Downloads.self) private var downloads
+    @AppStorage("iCloudSync") private var iCloudSync = true
     @AppStorage("offline") private var offline = false
     @AppStorage("lowData") private var lowData = false
     @AppStorage("skipBack") private var back = 15
@@ -101,6 +102,8 @@ struct SettingsView: View {
                 NavigationLink { StatsView() } label: { SettingLabel("Listening stats", symbol: "chart.bar.fill", color: .red) }
             }
             Section {
+                Toggle(isOn: $iCloudSync) { SettingLabel("iCloud sync", symbol: "icloud.fill", color: .blue) }
+                    .onChange(of: iCloudSync) { CloudSync.shared.later() }
                 Toggle(isOn: $offline) { SettingLabel("Offline mode", symbol: "icloud.slash.fill", color: .gray) }
                 Toggle(isOn: $lowData) { SettingLabel("Low data mode", symbol: "arrow.down.circle.fill", color: .green) }
             } header: { Text("Connection") } footer: {
@@ -156,10 +159,11 @@ struct SettingsView: View {
         .confirmationDialog("Sign out", isPresented: $signingOut, titleVisibility: .visible) {
             Button("Sign out", role: .destructive) {
                 Log.info(.account, "Signed out from Settings (\(store.server.kind.name))")
+                CloudSync.shared.forget()   // signing out here mustn’t erase anything elsewhere
                 player.stop(); downloads.removeAll(); player.marks = [:]; player.persist()
                 player.bookmarks = [:]; player.bookPrefs = [:]; player.persistBookData()
                 ReadingList.shared.reset()
-                EbookLibrary.shared.removeAll()
+                EbookLibrary.shared.removeAll(everywhere: false)
                 store.signOut()
             }
         } message: { Text("This also removes downloads, saved positions, bookmarks, your reading list, ebooks and per-book settings from this phone.") }

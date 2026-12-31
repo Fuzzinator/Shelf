@@ -29,9 +29,9 @@ import SwiftUI
             .modifier(AccessibilityStyle())
             .preferredColorScheme(theme == "light" ? .light : theme == "dark" ? .dark : nil)
             .tint(palette[accent])
-            .onAppear { applyTint(); CriticalPrompt.showIfPending() }
+            .onAppear { applyTint(); CriticalPrompt.showIfPending(); CloudSync.shared.start() }
             .onChange(of: accent) { applyTint(); player.refresh() }
-            .onChange(of: scenePhase) { Log.scene(scenePhase) }
+            .onChange(of: scenePhase) { Log.scene(scenePhase); CloudSync.shared.later() }
         }
     }
 }
@@ -403,7 +403,7 @@ struct MiniPlayerBar: View {
                     Text(book.author).font(.caption).foregroundStyle(.secondary)
                 }.lineLimit(1)
                 Spacer()
-                Button { player.toggle() } label: { Image(systemName: player.playing ? "pause.fill" : "play.fill").font(.title2).frame(width: 44, height: 44) }
+                Button { player.toggle() } label: { Image(systemName: player.playing ? "pause.fill" : "play.fill").font(.title2).buffering(player.buffering).frame(width: 44, height: 44) }
             }
             .padding(10).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
             .padding(.horizontal)
@@ -430,6 +430,7 @@ struct BookView: View {
     @State private var sheet: String?
     // This book is the one playing right now, so the button pauses it rather than starting it.
     private var playingThis: Bool { player.book?.id == book.id && player.playing }
+    private var bufferingThis: Bool { player.book?.id == book.id && player.buffering }
 
     private var header: some View {
         VStack(spacing: 10) {
@@ -447,8 +448,13 @@ struct BookView: View {
                 } label: {
                     // A Label inside a List lines up its icon in a column, which pushes the text off center.
                     HStack(spacing: 6) {
-                        Image(systemName: playingThis ? "pause.fill" : "play.fill")
-                        Text(playingThis ? "Pause" : player.marks[book.id] == nil ? "Play" : "Resume")
+                        if bufferingThis {
+                            ProgressView().tint(.white)
+                            Text("Buffering…")
+                        } else {
+                            Image(systemName: playingThis ? "pause.fill" : "play.fill")
+                            Text(playingThis ? "Pause" : player.marks[book.id] == nil ? "Play" : "Resume")
+                        }
                     }.font(simple ? Font.title2.weight(.semibold) : Font.body).frame(maxWidth: .infinity)
                 }.buttonStyle(.borderedProminent).controlSize(simple ? .extraLarge : .large).disabled(tracks.isEmpty && !playingThis)
                 // Everything below is hidden in Simple view, which keeps only the big Resume button.
@@ -714,7 +720,7 @@ struct NowPlayingView: View {
         let back = player.skipBack, forward = player.skipForward
         return HStack(spacing: simple ? 36 : 48) {
             control("gobackward.\(back)", "Back \(back) seconds", size: simple ? 44 : 32) { player.skip(-Double(back)) }
-            control(player.playing ? "pause.circle.fill" : "play.circle.fill", "Play or pause", size: simple ? 100 : 76) { player.toggle() }
+            control(player.playing ? "pause.circle.fill" : "play.circle.fill", "Play or pause", size: simple ? 100 : 76, busy: player.buffering) { player.toggle() }
             control("goforward.\(forward)", "Forward \(forward) seconds", size: simple ? 44 : 32) { player.skip(Double(forward)) }
         }
     }
@@ -765,10 +771,10 @@ struct NowPlayingView: View {
         let name = player.output.lowercased()
         return !name.isEmpty && !["speaker", "receiver", "iphone", "ipad"].contains { name.contains($0) }
     }
-    private func control(_ icon: String, _ label: String, size: CGFloat, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: icon).font(.system(size: size)) }
+    private func control(_ icon: String, _ label: String, size: CGFloat, busy: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: icon).font(.system(size: size)).buffering(busy) }
             .foregroundStyle(size > 40 ? Color(UIColor.tintColor) : Color.primary)
-            .accessibilityLabel(label)
+            .accessibilityLabel(busy ? "Buffering" : label)
     }
 }
 
@@ -1002,5 +1008,12 @@ struct StackedLabel: LabelStyle {
             configuration.icon.font(.title3).frame(height: 26)
             configuration.title.font(.caption).lineLimit(1).minimumScaleFactor(0.8)
         }.frame(maxWidth: .infinity)
+    }
+}
+
+// A spinner over a play button while the audio is on its way. The button still works, to cancel.
+extension View {
+    func buffering(_ busy: Bool) -> some View {
+        opacity(busy ? 0.25 : 1).overlay { if busy { ProgressView().controlSize(.large).accessibilityLabel("Buffering") } }
     }
 }

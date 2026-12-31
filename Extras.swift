@@ -188,7 +188,7 @@ struct CarMode: View {
         let back = player.skipBack, forward = player.skipForward
         VStack(spacing: 20) {
             Text(player.book?.title ?? "").font(.title.bold()).multilineTextAlignment(.center).lineLimit(3)
-            big(player.playing ? "pause.fill" : "play.fill") { player.toggle() }
+            big(player.playing ? "pause.fill" : "play.fill", busy: player.buffering) { player.toggle() }
             HStack(spacing: 20) {
                 big("gobackward.\(back)") { player.remember(); player.skip(-Double(back)) }
                 big("goforward.\(forward)") { player.remember(); player.skip(Double(forward)) }
@@ -205,8 +205,8 @@ struct CarMode: View {
         .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
         .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
     }
-    private func big(_ icon: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: icon).font(.system(size: 64)).frame(maxWidth: .infinity, maxHeight: .infinity) }
+    private func big(_ icon: String, busy: Bool = false, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: icon).font(.system(size: 64)).buffering(busy).frame(maxWidth: .infinity, maxHeight: .infinity) }
             .buttonStyle(.bordered)
     }
 }

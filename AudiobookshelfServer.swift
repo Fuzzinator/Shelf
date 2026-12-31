@@ -22,6 +22,9 @@ import Observation
     @ObservationIgnored var detached = false
     private static var shared: [String: Account] = UserDefaults.standard.data(forKey: "absAccounts")
         .flatMap { try? JSONDecoder().decode([String: Account].self, from: $0) } ?? [:]
+    static func reloadAccounts() {
+        shared = UserDefaults.standard.data(forKey: "absAccounts").flatMap { try? JSONDecoder().decode([String: Account].self, from: $0) } ?? [:]
+    }
     private(set) var accounts: [String: Account] {
         get { Self.shared }
         set { Self.shared = newValue; UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: "absAccounts") }

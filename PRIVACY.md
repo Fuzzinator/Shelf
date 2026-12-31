@@ -11,6 +11,8 @@ Talehold has no accounts, analytics, ads or tracking, and the developer runs no 
 - Audible, Apple Books and Open Library, when you use *Find match*.
 - Apple, for speech recognition features. Depending on your iOS version and language, Apple may process audio under its own privacy policy.
 
+**iCloud sync (on by default, switch it off in Settings):** settings, listening positions, bookmarks, notes and stats go to your iCloud storage. Linked ebooks and transcripts go to your iCloud storage too. Server sign-ins go to your iCloud Keychain. The developer cannot see either.
+
 **Reports:** the log is sent only if you choose to email it. You can read the email before sending. Apple also shares TestFlight feedback and crash reports with the developer.
 
 Deleting the app removes its data from your device. Data on your servers stays there.

@@ -12,6 +12,11 @@ import Charts
     @ObservationIgnored private var unsaved = 0.0
     @ObservationIgnored private var last: Date?
 
+    // After iCloud brings in changes.
+    func reload() {
+        days = UserDefaults.standard.dictionary(forKey: "statDays") as? [String: Double] ?? [:]
+        books = UserDefaults.standard.data(forKey: "statFinished").flatMap { try? JSONDecoder().decode([Finished].self, from: $0) } ?? []
+    }
     // Called while audio plays. Counts real time, so an hour at 2× is one hour.
     func tick() {
         let now = Date()

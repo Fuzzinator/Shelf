@@ -17,6 +17,14 @@ jobs:
           mkdir -p ~/.appstoreconnect/private_keys
           printf '%s\n' "$KEY" > ~/.appstoreconnect/private_keys/AuthKey_$KEY_ID.p8
       - run: brew install xcodegen && xcodegen
+      - name: Turn on iCloud for the app
+        run: |
+          /usr/libexec/PlistBuddy -c "Add :com.apple.developer.ubiquity-kvstore-identifier string $TEAM_ID.com.3pupperstudios.Talehold" Talehold.entitlements
+          C=iCloud.com.3pupperstudios.Talehold
+          for key in icloud-container-identifiers ubiquity-container-identifiers; do
+            /usr/libexec/PlistBuddy -c "Add :com.apple.developer.$key array" -c "Add :com.apple.developer.$key:0 string $C" Talehold.entitlements
+          done
+          /usr/libexec/PlistBuddy -c "Add :com.apple.developer.icloud-services array" -c "Add :com.apple.developer.icloud-services:0 string CloudDocuments" Talehold.entitlements
       - name: Archive
         run: >
           xcodebuild archive -project Talehold.xcodeproj -scheme Talehold -configuration Release
@@ -32,6 +40,7 @@ jobs:
             <key>signingStyle</key><string>automatic</string>
             <key>teamID</key><string>$TEAM_ID</string>
             <key>manageAppVersionAndBuildNumber</key><false/>
+            <key>iCloudContainerEnvironment</key><string>Production</string>
           </dict></plist>
           EOF
           xcodebuild -exportArchive -archivePath build/Talehold.xcarchive -exportPath build/export \
@@ -44,5 +53,7 @@ jobs:
           for b in build/check/Payload/Talehold.app build/check/Payload/Talehold.app/PlugIns/TaleholdWidgets.appex; do
             codesign -d --entitlements - "$b" | grep -q group.com.3pupperstudios.Talehold || { echo "App group missing from $b"; exit 1; }
           done
+          codesign -d --entitlements - build/check/Payload/Talehold.app | grep -q iCloud.com.3pupperstudios.Talehold || { echo "iCloud container missing"; exit 1; }
+          codesign -d --entitlements - build/check/Payload/Talehold.app | grep -q ubiquity-kvstore-identifier || { echo "iCloud entitlement missing"; exit 1; }
       - name: Upload
         run: xcrun altool --upload-app -f build/export/Talehold.ipa -t ios --apiKey $KEY_ID --apiIssuer $ISSUER_ID

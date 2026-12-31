@@ -88,6 +88,17 @@ import Observation
         mergeCount += 1
         revision += 1
     }
+    // Libraries switched on or off on another device.
+    func adopt(_ on: [Source], off: [Source]) {
+        offSources = off
+        sources = on
+        if !isMerged, let first = on.first, !on.contains(where: { $0.id == current?.id }) { use(first) } else { mergeIfNeeded() }
+        revision += 1
+    }
+    func cloudRefresh() {
+        skippedMatches = UserDefaults.standard.stringArray(forKey: Scope.key("skippedMatches")) ?? []
+        revision += 1
+    }
     // A server instance for one library that leaves the app-wide settings alone.
     func detached(_ s: Source) -> any BookServer {
         switch s.kind ?? .plex {

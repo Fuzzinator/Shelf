@@ -11,6 +11,10 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     var time = 0.0
     var length = 0.0
     var playing = false
+    private var waiting = false     // the audio player has nothing to play yet
+    private var preparing = false   // asking the server something before playback can start
+    var buffering: Bool { preparing || (playing && waiting) }
+    @ObservationIgnored private var statusWatch: NSKeyValueObservation?
     var defaultSpeed = Prefs.d.float(forKey: "speed")
     var bookPrefs: [String: BookPrefs] = Player.stored("bookPrefs")
     var bookmarks: [String: [PinnedSpot]] = Player.stored("bookmarks")
@@ -76,6 +80,10 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         }
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, policy: .longFormAudio)
         try? AVAudioSession.sharedInstance().setSupportsMultichannelContent(true)
+        statusWatch = av.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] player, _ in
+            let stalled = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+            Task { @MainActor in self?.waiting = stalled }
+        }
         av.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] t in
             MainActor.assumeIsolated { self?.tick(t.seconds) }
         }
@@ -221,10 +229,12 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     private func renewLink(thenPlay: Bool) {
         guard !renewing, let server = store?.server else { return }
         renewing = true
+        if thenPlay { preparing = true }
         let id = book?.id, old = linkExpiry
         Task {
             await server.renewLinks()
             renewing = false
+            preparing = false
             guard book?.id == id else { return }
             if let new = server.linkExpiry, new > (old ?? .distantPast) {
                 let wasPaused = paused
@@ -243,8 +253,10 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         // Paused a while: you may have carried on somewhere else.
         if let since = pausedAt, since.timeIntervalSinceNow < -300, let book, let store {
             pausedAt = nil
+            preparing = true
             Task {
                 await catchUp(book, store: store, wait: 3)
+                preparing = false
                 if self.book?.id == book.id { resume(interruption: interruption) }
             }
             return
@@ -268,7 +280,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         updateShake()
         Stats.shared.stopped()
         // Only a real pause is news to the server. Reporting an old one would undo listening done elsewhere.
-        if was { pausedAt = Date(); lastPlayed = Date(); report(.paused) }
+        if was { pausedAt = Date(); lastPlayed = Date(); report(.paused); CloudSync.shared.later() }
         nowPlaying()
     }
     func toggle() { playing ? pause() : resume() }

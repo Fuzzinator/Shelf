@@ -33,7 +33,7 @@ targets:
         script: |
           if [ "$CODE_SIGNING_ALLOWED" = "NO" ]; then
             app="$TARGET_BUILD_DIR/$WRAPPER_NAME"
-            codesign --force --sign - --entitlements "$SRCROOT/Talehold.entitlements" "$app/PlugIns/TaleholdWidgets.appex" &&
+            codesign --force --sign - --entitlements "$SRCROOT/TaleholdWidgets.entitlements" "$app/PlugIns/TaleholdWidgets.appex" &&
             codesign --force --sign - --entitlements "$SRCROOT/Talehold.entitlements" "$app" ||
             echo "warning: couldn't add entitlements; widgets won't show your books"
           fi
@@ -67,7 +67,7 @@ targets:
       SWIFT_VERSION: "5.0"
       CURRENT_PROJECT_VERSION: "1"   # the TestFlight workflow overrides this
       TARGETED_DEVICE_FAMILY: "1,2"
-      CODE_SIGN_ENTITLEMENTS: Talehold.entitlements
+      CODE_SIGN_ENTITLEMENTS: TaleholdWidgets.entitlements
       SKIP_INSTALL: "YES"
     info:
       path: Widgets/Info.plist
