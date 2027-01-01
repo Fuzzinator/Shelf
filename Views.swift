@@ -606,6 +606,7 @@ struct NowPlayingView: View {
     @Environment(Player.self) private var player
     @Environment(\.dismiss) private var dismiss
     @State private var drag: Double?
+    @State private var holding = false   // a finger is on the progress bar
     @State private var panel: String?
     @State private var noting: PinnedSpot?
     @AppStorage("chapterTime") private var chapterTime = true   // redraws the bar when Use Chapter Time changes
@@ -683,6 +684,11 @@ struct NowPlayingView: View {
         }.foregroundStyle(.primary)
     }
 
+    private func commitDrag() {
+        guard let d = drag else { return }
+        drag = nil
+        player.remember(); player.seekShown(d)
+    }
     private func controls(_ book: Item) -> some View {
         // The bar covers the chapter or the whole book, as set in Settings › Playback › Use Chapter Time.
         let _ = chapterTime
@@ -692,7 +698,15 @@ struct NowPlayingView: View {
             heading(book, chapter)
             VStack(spacing: 4) {
                 Slider(value: Binding(get: { elapsed }, set: { drag = $0 }), in: 0...max(shown.length, 1)) { editing in
-                    if !editing, let d = drag { player.remember(); player.seekShown(d); drag = nil }
+                    holding = editing
+                    if !editing { commitDrag() }
+                }
+                // iOS doesn't always say when a drag has ended, which left the bar showing a place the audio never went to.
+                // So a position that stops changing is used anyway.
+                .task(id: drag) {
+                    guard drag != nil else { return }
+                    try? await Task.sleep(for: .seconds(holding ? 1.5 : 0.3))
+                    if !Task.isCancelled { commitDrag() }
                 }
                 HStack {
                     Text(clock(elapsed)); Spacer(); Text("-" + clock(shown.length - elapsed))
