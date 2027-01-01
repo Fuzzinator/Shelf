@@ -50,6 +50,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     func reload() { if book != nil { let since = pausedAt; load(index, at: time); pausedAt = since } }
     private var target: Double?   // latest requested position
     private var seeking = false
+    @ObservationIgnored private var seekNumber = 0   // only the latest jump's answer counts
     @ObservationIgnored private var seekWatch: Task<Void, Never>?
     private var generation = 0
     var sleepAt: Date?
@@ -318,7 +319,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         do { try AVAudioSession.sharedInstance().setActive(true) }
         catch { Log.warn(.playback, "Couldn’t activate the audio session: \(Log.describe(error))") }
         playing = true
-        if seeking { chase() } else { av.rate = speed }   // never play from the wrong place while still getting there
+        if !seeking { av.rate = speed }   // a jump still under way starts playback itself
         nowPlaying()
         updateShake()
     }
@@ -377,12 +378,14 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     private func chase() {
         guard let s = target, av.currentItem != nil else { return }
         seeking = true
+        seekNumber += 1
+        let number = seekNumber
         av.pause()   // otherwise a stream plays from its beginning until the jump lands
         let started = generation, asked = Date()
         let slack = CMTime(seconds: 0.5, preferredTimescale: 600)
         av.seek(to: CMTime(seconds: s, preferredTimescale: 600), toleranceBefore: slack, toleranceAfter: slack) { [weak self] done in
             Task { @MainActor in
-                guard let self, self.generation == started, self.target == s else { return }
+                guard let self, self.generation == started, self.seekNumber == number else { return }
                 if done {
                     self.seeking = false; self.seekWatch?.cancel()
                     let took = Date().timeIntervalSince(asked)
@@ -391,7 +394,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
                 } else {
                     // Not there, so don't count from here. Try again shortly.
                     try? await Task.sleep(for: .seconds(1))
-                    if self.generation == started, self.target == s, self.av.currentItem?.status != .failed { self.chase() }
+                    if self.generation == started, self.seekNumber == number, self.av.currentItem?.status != .failed { self.chase() }
                 }
             }
         }
