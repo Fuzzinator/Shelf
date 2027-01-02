@@ -13,11 +13,17 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     var playing = false
     private var waiting = false     // the audio player has nothing to play yet
     @ObservationIgnored private var waitingSince: Date?
-    @ObservationIgnored private var watchdog: Task<Void, Never>?
-    @ObservationIgnored private var retried = false   // already looked for a new address for this stall
+    @ObservationIgnored private var monitor: Task<Void, Never>?   // checks that "playing" means audio is moving
+    @ObservationIgnored private var health = PlaybackHealth()
+    @ObservationIgnored private var timeObserver: Any?
+    @ObservationIgnored private var sessionRefused = false   // iOS wouldn't give Talehold the audio
+    private var recovering = false   // playing, but the audio has stopped and is being restarted
+    @ObservationIgnored private var reconnecting: UUID?   // the reconnect under way, if any
+    @ObservationIgnored private var streamKbps = 0        // the quality of the stream that's open
+    @ObservationIgnored private var recoveryTask: UIBackgroundTaskIdentifier = .invalid
     @ObservationIgnored private var pauses = 0        // lets a delayed start see you pressed pause meanwhile
     private var preparing = false   // asking the server something before playback can start
-    var buffering: Bool { preparing || (playing && (waiting || seeking)) }
+    var buffering: Bool { preparing || (playing && (waiting || seeking || recovering)) }
     @ObservationIgnored private var statusWatch: NSKeyValueObservation?
     var defaultSpeed = Prefs.d.float(forKey: "speed")
     var bookPrefs: [String: BookPrefs] = Player.stored("bookPrefs")
@@ -51,7 +57,6 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     private var target: Double?   // latest requested position
     private var seeking = false
     @ObservationIgnored private var seekNumber = 0   // only the latest jump's answer counts
-    @ObservationIgnored private var seekWatch: Task<Void, Never>?
     private var generation = 0
     var sleepAt: Date?
     var sleepAtChapterEnd = false
@@ -62,7 +67,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     func setVolume(_ v: Float) { av.volume = v }
     var marks: [String: Bookmark] = (UserDefaults.standard.data(forKey: Scope.key("marks")))
         .flatMap { try? JSONDecoder().decode([String: Bookmark].self, from: $0) } ?? [:]
-    private let av = AVPlayer()
+    @ObservationIgnored private var av = AVPlayer()   // replaced if it stops working; see rebuildPlayer()
     private var store: LibraryStore?
     private var linkExpiry: Date?   // when the link being streamed stops working
     private var renewing = false
@@ -81,20 +86,23 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
             MainActor.assumeIsolated {
                 guard let self, self.playing, let id = self.book?.id, self.tracks.indices.contains(self.index),
                       Downloads.local(id, self.tracks[self.index]) == nil else { return }
+                // Reopening throws away what's already buffered, so only do it when something must change. Losing
+                // the signal changes nothing: the buffer keeps playing, and the monitor reconnects if it runs out.
+                let blocked = Net.shared.expensive && !Prefs.d.bool(forKey: "cellStream")
+                guard Net.shared.online, blocked || self.wantedKbps != self.streamKbps else { return }
                 self.load(self.index, at: self.time)
             }
         }
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, policy: .longFormAudio)
-        try? AVAudioSession.sharedInstance().setSupportsMultichannelContent(true)
-        statusWatch = av.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] player, _ in
-            let stalled = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
-            Task { @MainActor in self?.stalledChanged(stalled) }
+        configureSession()
+        watchPlayer()
+        NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] note in
+            let ended = note.object as? AVPlayerItem
+            // Only the file that's loaded now: a late notice from an earlier one would skip a file.
+            MainActor.assumeIsolated { if let self, ended === self.av.currentItem { self.finished() } }
         }
-        av.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] t in
-            MainActor.assumeIsolated { self?.tick(t.seconds) }
-        }
-        NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.finished() }
+        // iOS can restart its audio system. Every player made before that is dead and has to be replaced.
+        NotificationCenter.default.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.mediaServicesReset() }
         }
         // Pause for phone calls, Siri and navigation prompts, and carry on, a little earlier in the book, when they end.
         NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
@@ -187,46 +195,149 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         }
         return nil
     }
+    private func configureSession() {
+        do {
+            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, policy: .longFormAudio)
+            try AVAudioSession.sharedInstance().setSupportsMultichannelContent(true)
+        } catch { Log.warn(.playback, "Couldn’t set up the audio session: \(Log.describe(error))") }
+    }
+    private func activateSession() {
+        do { try AVAudioSession.sharedInstance().setActive(true); sessionRefused = false }
+        catch { sessionRefused = true; Log.warn(.playback, "Couldn’t activate the audio session: \(Log.describe(error))") }
+    }
+    private func watchPlayer() {
+        statusWatch = av.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] player, _ in
+            let stalled = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+            Task { @MainActor in
+                guard let self, player === self.av else { return }
+                self.stalledChanged(stalled)
+            }
+        }
+        timeObserver = av.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] t in
+            MainActor.assumeIsolated { self?.tick(t.seconds) }
+        }
+    }
+    // What force quitting used to do: a brand new audio player. The book and your place stay as they are.
+    private func rebuildPlayer() {
+        if let timeObserver { av.removeTimeObserver(timeObserver) }
+        statusWatch?.invalidate()
+        av.pause(); av.replaceCurrentItem(with: nil)
+        av = AVPlayer()
+        generation += 1; seeking = false; waiting = false; waitingSince = nil
+        watchPlayer()
+    }
+    private func mediaServicesReset() {
+        Log.warn(.playback, "iOS restarted its audio system; making a new player")
+        configureSession()
+        rebuildPlayer()
+        if playing { activateSession(); load(index, at: time) }   // paused: play opens the file again
+    }
     // Notes in the log how long each wait for audio lasted, and why, to find out what's slow.
     private func stalledChanged(_ stalled: Bool) {
         waiting = stalled
         if stalled {
-            if waitingSince == nil { waitingSince = Date(); watchStream() }
+            if waitingSince == nil { waitingSince = Date() }
         } else if let since = waitingSince {
-            watchdog?.cancel()
             waitingSince = nil
-            if playing, av.currentItem?.status == .failed { return streamFailed() }
-            let local = (av.currentItem?.asset as? AVURLAsset)?.url.isFileURL == true
+            let local = currentIsLocal
             let bitrate: Double = av.currentItem?.accessLog()?.events.last?.observedBitrate ?? 0
             let seconds = String(format: "%.1f", -since.timeIntervalSinceNow)
             Log.info(.playback, "Waited \(seconds) s for audio (\(local ? "downloaded" : "streamed"), \(Net.shared.expensive ? "mobile data" : "Wi-Fi"), \(Int(max(bitrate, 0) / 1000)) kbps seen)")
         }
     }
-    private func streamFailed() {
-        Log.error(.playback, "The audio failed to load in book \(book?.id ?? "?"): \(Log.describe(av.currentItem?.error))")
-        pause(); notice = "Couldn’t load the audio. Press play to try again."
+    private var currentIsLocal: Bool { (av.currentItem?.asset as? AVURLAsset)?.url.isFileURL == true }
+    // A downloaded file has nothing to buffer, so it starts at once.
+    private func startAudio() {
+        if currentIsLocal { av.playImmediately(atRate: speed) } else { av.rate = speed }
     }
-    // A stream that never arrives usually means the server's address is out of date (home, away, or a new one).
-    // Look the server up again and retry once, then stop and say so instead of spinning for ever.
-    private func watchStream() {
-        watchdog?.cancel()
-        watchdog = Task {
-            for attempt in (retried ? 2 : 1)...2 {
-                try? await Task.sleep(for: .seconds(attempt == 1 ? 12 : 30))
-                guard !Task.isCancelled, playing, waiting, let server = store?.server,
-                      let url = (av.currentItem?.asset as? AVURLAsset)?.url, !url.isFileURL else { return }
-                Log.warn(.playback, "Still no audio from \(url.host ?? "?"):\(url.port ?? 0), attempt \(attempt): \(Log.describe(av.currentItem?.error))")
-                if attempt == 1 {
-                    retried = true
-                    await server.validate(force: true)
-                    guard !Task.isCancelled, playing, waiting else { return }
-                    load(index, at: time)
-                }
+    // Low data mode streams small on any network; otherwise only mobile data uses the chosen quality.
+    private var wantedKbps: Int { Mode.lowData ? Mode.lowDataKbps : Net.shared.expensive ? Prefs.d.integer(forKey: "cellQuality") : 0 }
+    private func startMonitor() {
+        health = PlaybackHealth(); stopRecovering()
+        monitor?.cancel()
+        monitor = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, let self, self.playing else { return }
+                self.checkHealth()
             }
-            pause()
-            notice = "Couldn’t get audio from your server. Check that it’s reachable, then press play to try again."
         }
     }
+    private func checkHealth() {
+        let item = av.currentItem
+        // No file at all while playing counts as broken.
+        let broken = item == nil || item?.status == .failed || av.status == .failed
+        let local = tracks.indices.contains(index) && Downloads.local(book?.id ?? "", tracks[index]) != nil
+        let airPlay = AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .airPlay }
+        let action = health.check(.init(position: av.currentTime().seconds, seeking: seeking, broken: broken, local: local,
+                                        online: Net.shared.online, network: Net.shared.generation,
+                                        reconnecting: reconnecting != nil, patience: airPlay ? 3 : 1))
+        if action == .moving { return stopRecovering() }
+        // A few quiet seconds are ordinary buffering; anything else shows the spinner.
+        if action != .wait || health.stuck >= 3 { recovering = true; holdAwake() }
+        if action == .wait { return }
+        Log.warn(.playback, "No audio for \(health.stuck) s in book \(book?.id ?? "?"), file \(index + 1) (\(local ? "downloaded" : "streamed")): \(action). Item \(item?.status.rawValue ?? -1), player \(av.timeControlStatus.rawValue), seeking \(seeking), \(Log.describe(item?.error ?? av.error))")
+        switch action {
+        case .nudge:
+            activateSession()
+            if seeking { chase() }
+            else if local || av.timeControlStatus == .paused { startAudio() }   // a stream still waiting is left to wait
+        case .reload:
+            activateSession(); load(index, at: time)
+        case .rebuild:
+            rebuildPlayer(); activateSession(); load(index, at: time)
+        case .reconnect:
+            reconnect(attempt: health.attempts)
+        case .giveUp:
+            let stream = seeking ? "Your server is taking too long to reach that spot. Downloading the book should fix it."
+                : "Couldn’t get audio from your server. Check your connection, then press play to try again."
+            pause()
+            rebuildPlayer()   // the next press of play starts completely fresh
+            notice = sessionRefused ? "iOS wouldn’t let Talehold play, possibly because of a call or another app. Press play to try again."
+                : local ? "Couldn’t play this file. Press play to try again; if it keeps happening, remove the download and download it again." : stream
+        case .moving, .wait: break
+        }
+    }
+    // A stream that stops usually means the signal dropped, or the server's address or sign-in is out of date.
+    private func reconnect(attempt: Int) {
+        guard let server = store?.server else { return }
+        let id = UUID(), started = generation
+        reconnecting = id
+        // A lookup that never comes back mustn't block the next try.
+        Task {
+            try? await Task.sleep(for: .seconds(60))
+            if reconnecting == id { reconnecting = nil }
+        }
+        Task {
+            await server.validate(force: true)
+            if attempt >= 2 || linkExpiring { await server.renewLinks() }
+            guard reconnecting == id else { return }
+            reconnecting = nil
+            // Paused, moved on, or recovered by itself meanwhile.
+            guard playing, generation == started, health.stuck > 0, tracks.indices.contains(index) else { return }
+            // The first time, a stream that's only slow keeps what it has, unless the server has moved.
+            let open = (av.currentItem?.asset as? AVURLAsset)?.url
+            let fresh = server.streamURL(tracks[index], kbps: streamKbps)
+            let moved = open?.host != fresh?.host || open?.port != fresh?.port || open?.scheme != fresh?.scheme
+            if attempt == 1, !moved, !seeking, av.currentItem?.status == .readyToPlay, av.status != .failed { return }
+            if av.status == .failed { rebuildPlayer() }
+            activateSession()
+            load(index, at: time)
+        }
+    }
+    // Asks iOS for a little more time, in case the silence would otherwise get Talehold suspended.
+    private func holdAwake() {
+        guard recoveryTask == .invalid else { return }
+        recoveryTask = UIApplication.shared.beginBackgroundTask(withName: "Recover playback") { [weak self] in
+            MainActor.assumeIsolated { self?.letSleep() }
+        }
+    }
+    private func letSleep() {
+        guard recoveryTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(recoveryTask)
+        recoveryTask = .invalid
+    }
+    private func stopRecovering() { recovering = false; reconnecting = nil; letSleep() }
     func load(_ i: Int, at seconds: Double = 0) {
         guard let server = store?.server, tracks.indices.contains(i) else { return }
         pausedAt = nil
@@ -251,25 +362,28 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
                 notice = "Streaming on mobile data is off. Change it in Settings or play a download."
                 return
             }
-            // Low data mode streams small on any network; otherwise only mobile data uses the chosen quality.
-            let kbps = Mode.lowData ? Mode.lowDataKbps : mobile ? Prefs.d.integer(forKey: "cellQuality") : 0
+            let kbps = wantedKbps
             guard let stream = server.streamURL(tracks[i], kbps: kbps) else {
                 Log.error(.playback, "No stream address for file \(i + 1) of book \(book?.id ?? "?")")
                 return
             }
             Log.debug(.playback, "Streaming file \(i + 1) of book \(book?.id ?? "?") at \(kbps == 0 ? "original quality" : "\(kbps) kbps")")
             source = stream
+            streamKbps = kbps
             linkExpiry = server.linkExpiry
         }
         let item = AVPlayerItem(url: source)
         item.audioTimePitchAlgorithm = .timeDomain
+        // Read well ahead on a stream to ride out dead spots: ten minutes on Wi‑Fi, two on mobile data.
+        // In Low Data Mode, and for downloads, iOS decides.
+        if !source.isFileURL && !Mode.lowData { item.preferredForwardBufferDuration = Net.shared.expensive ? 120 : 600 }
         item.allowedAudioSpatializationFormats = own?.spatial ?? Prefs.d.bool(forKey: "spatial") ? .monoStereoAndMultichannel : []
         let boost = own?.boost ?? Prefs.d.double(forKey: "boost"), level = own?.level ?? Prefs.d.bool(forKey: "level")
         Task { await Sound.attach(to: item, boost: Float(boost), level: level) }
         av.replaceCurrentItem(with: item)
         generation += 1; seeking = false
-        seek(seconds)
-        if playing && !seeking { av.rate = speed }
+        jump(seconds)
+        if playing && !seeking { startAudio() }
     }
     // Signs in again and reopens the stream at the same place, before the old link stops working.
     private func renewLink(thenPlay: Bool) {
@@ -294,7 +408,9 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     }
     private var linkExpiring: Bool { linkExpiry.map { $0.timeIntervalSinceNow < 60 } ?? false }
     // `interruption`: carrying on by itself after a call, Siri or a navigation prompt, which backs up by its own setting.
-    func resume(interruption: Bool = false) {
+    // `reopen`: back after a long pause, so a downloaded file is opened again rather than trusted.
+    func resume(interruption: Bool = false, reopen: Bool = false) {
+        guard book != nil else { return }
         interrupted = false
         // Paused a while: you may have carried on somewhere else.
         if let since = pausedAt, since.timeIntervalSinceNow < -300, let book, let store {
@@ -304,28 +420,36 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
             Task {
                 await catchUp(book, store: store, wait: 3)
                 preparing = false
-                if self.book?.id == book.id && pauses == asked { resume(interruption: interruption) }
+                if self.book?.id == book.id && pauses == asked { resume(interruption: interruption, reopen: true) }
             }
             return
         }
         if linkExpiring && !renewing { return renewLink(thenPlay: true) }
-        if av.currentItem?.status == .failed { Log.warn(.playback, "Reloading a stream that had failed: \(Log.describe(av.currentItem?.error))") }
-        if av.currentItem == nil || av.currentItem?.status == .failed { load(index, at: time) }   // recover a broken stream
+        Log.info(.playback, "Play: item \(av.currentItem?.status.rawValue ?? -1), player \(av.status.rawValue), seeking \(seeking), reopen \(reopen), output \(output)")
+        activateSession()   // before opening anything, so the player starts with working audio
+        if av.status == .failed || av.currentItem?.status == .failed {
+            Log.warn(.playback, "Replacing a player that had failed: \(Log.describe(av.currentItem?.error ?? av.error))")
+            rebuildPlayer()
+        }
+        if av.currentItem == nil || (reopen && currentIsLocal) {
+            let wasPaused = paused
+            load(index, at: time)
+            paused = wasPaused   // keeps the rewind after a pause
+        }
         guard av.currentItem != nil else { return }
         pausedAt = nil
         if let end = sleepAt, end <= Date() { sleepAt = nil }   // ran out while paused
         if paused { seek(resumeSpot(afterInterruption: interruption)); paused = false }
         lastPlayed = nil
-        do { try AVAudioSession.sharedInstance().setActive(true) }
-        catch { Log.warn(.playback, "Couldn’t activate the audio session: \(Log.describe(error))") }
         playing = true
-        if !seeking { av.rate = speed }   // a jump still under way starts playback itself
+        if !seeking { startAudio() }   // a jump still under way starts playback itself
+        startMonitor()
         nowPlaying()
         updateShake()
     }
     func pause() {
         let was = playing
-        retried = false
+        monitor?.cancel(); stopRecovering()
         pauses += 1; preparing = false
         av.pause(); av.volume = 1; playing = false; paused = true; save()
         updateShake()
@@ -371,6 +495,10 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
     }
     // Only one seek runs at a time; rapid scrubbing just moves the target.
     func seek(_ s: Double) {
+        health = PlaybackHealth()   // a new spot gets a fresh allowance
+        jump(s)
+    }
+    private func jump(_ s: Double) {
         time = s; target = s; lastChapter = nil
         chase()
         nowPlaying()
@@ -387,29 +515,16 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
             Task { @MainActor in
                 guard let self, self.generation == started, self.seekNumber == number else { return }
                 if done {
-                    self.seeking = false; self.seekWatch?.cancel()
+                    self.seeking = false
                     let took = Date().timeIntervalSince(asked)
                     if took > 3 { Log.info(.playback, "Jumping to \(Int(s)) s took \(Int(took)) s") }
-                    if self.playing { self.av.rate = self.speed }
+                    if self.playing { self.startAudio() }
                 } else {
                     // Not there, so don't count from here. Try again shortly.
                     try? await Task.sleep(for: .seconds(1))
                     if self.generation == started, self.seekNumber == number, self.av.currentItem?.status != .failed { self.chase() }
                 }
             }
-        }
-        watchSeek(s)
-    }
-    private func watchSeek(_ s: Double) {
-        seekWatch?.cancel()
-        seekWatch = Task {
-            try? await Task.sleep(for: .seconds(45))
-            guard !Task.isCancelled, playing, seeking, target == s else { return }
-            let file = tracks.indices.contains(index) ? tracks[index].Media?.first?.Part.first?.key : nil
-            let kind = file.map { ($0 as NSString).pathExtension } ?? "?"
-            Log.warn(.playback, "Couldn’t jump to \(Int(s)) s in a \(kind) stream: \(Log.describe(av.currentItem?.error))")
-            pause()
-            notice = "Your server is taking too long to reach that spot. Downloading the book should fix it."
         }
     }
     // Changing speed in the player sticks to that book. The default is set in Settings.
@@ -420,10 +535,10 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
         setPrefs(p, for: id)
     }
     func setDefaultSpeed(_ s: Float) { defaultSpeed = s; Prefs.d.set(s, forKey: "speed"); applySpeed() }
-    func applySpeed() { if playing { av.rate = speed }; nowPlaying() }
+    func applySpeed() { if playing && !seeking { av.rate = speed }; nowPlaying() }
     func stop() { if playing { pause() } else { save() }; unload() }
     // Lets go of the book without saving or reporting anything.
-    func unload() { av.replaceCurrentItem(with: nil); playing = false; pausedAt = nil; book = nil; updateShake(); WidgetSync.shared.end(); WidgetSync.shared.refresh(self) }
+    func unload() { monitor?.cancel(); stopRecovering(); av.replaceCurrentItem(with: nil); playing = false; pausedAt = nil; book = nil; updateShake(); WidgetSync.shared.end(); WidgetSync.shared.refresh(self) }
     // Moves the loaded, paused book to a newer place from the server. The stream reopens when you press play.
     func move(to i: Int, at seconds: Double) {
         guard !playing, tracks.indices.contains(i) else { return }
@@ -436,12 +551,7 @@ struct Bookmark: Codable { var book: Item; var track: Int; var seconds, progress
 
     private func tick(_ s: Double) {
         guard playing, !seeking, s.isFinite else { return }
-        if av.currentItem?.status == .failed {
-            Log.error(.playback, "Playback failed in book \(book?.id ?? "?"), file \(index + 1): \(Log.describe(av.currentItem?.error))")
-            pause(); notice = "Playback stopped. Press play to retry."; return
-        }
         time = s
-        retried = false
         Stats.shared.tick()
         if linkExpiring { renewLink(thenPlay: false) }
         ticks += 1

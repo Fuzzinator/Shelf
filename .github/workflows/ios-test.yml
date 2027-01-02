@@ -1,0 +1,97 @@
+name: iOS test report
+on: workflow_dispatch
+
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Detect Flutter
+        id: detect
+        run: |
+          if [ -f pubspec.yaml ]; then echo "flutter=true" >> "$GITHUB_OUTPUT"; fi
+
+      - uses: subosito/flutter-action@v2
+        if: steps.detect.outputs.flutter == 'true'
+
+      - name: Build and test
+        shell: bash
+        run: |
+          mkdir -p report
+          exec > >(tee report/full-log.txt) 2>&1
+          CONFIG=Release
+
+          # Prepare the native iOS project
+          if [ -f pubspec.yaml ]; then
+            CONFIG=Debug
+            flutter pub get
+            flutter build ios --config-only --simulator --debug
+          elif [ -f package.json ]; then
+            if [ -f yarn.lock ]; then yarn install; else npm install; fi
+            if [ ! -d ios ]; then npx expo prebuild --platform ios --no-install; fi
+          fi
+          if [ -d ios ]; then cd ios; fi
+          if [ -f Podfile ]; then pod install; fi
+
+          # Find the workspace or project, then its scheme
+          WS=$(find . -maxdepth 2 -name '*.xcworkspace' -not -path '*.xcodeproj/*' | head -1)
+          if [ -n "$WS" ]; then
+            TARGET=(-workspace "$WS")
+          else
+            TARGET=(-project "$(find . -maxdepth 2 -name '*.xcodeproj' | head -1)")
+          fi
+          NAME=$(basename "${TARGET[1]}")
+          NAME="${NAME%.*}"
+          SCHEME=$(xcodebuild "${TARGET[@]}" -list -json | python3 -c '
+          import json,sys
+          d=json.load(sys.stdin)
+          s=(d.get("workspace") or d.get("project"))["schemes"]
+          n=sys.argv[1]
+          print(n if n in s else s[0])' "$NAME")
+
+          # Pick and boot an iPhone simulator
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json,sys
+          d=json.load(sys.stdin)["devices"]
+          print([x["udid"] for k,v in sorted(d.items(),reverse=True) if "iOS" in k
+                 for x in v if "iPhone" in x["name"]][0])')
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID"
+
+          ROOT="$GITHUB_WORKSPACE"
+          ARGS=("${TARGET[@]}" -scheme "$SCHEME" -configuration "$CONFIG"
+                -destination "id=$UDID" -derivedDataPath "$ROOT/build")
+
+          # Build first, so the app can be launched even if tests fail
+          xcodebuild "${ARGS[@]}" build
+
+          APP=$(find "$ROOT/build/Build/Products" -maxdepth 2 -name '*.app' ! -name '*-Runner.app' | head -1)
+          BUNDLE=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist")
+          xcrun simctl install "$UDID" "$APP"
+          xcrun simctl launch "$UDID" "$BUNDLE"
+          sleep 15
+          xcrun simctl io "$UDID" screenshot "$ROOT/report/after-launch.png"
+          xcrun simctl spawn "$UDID" log show --last 2m --style compact \
+            --predicate "process == \"$(basename "$APP" .app)\"" > "$ROOT/report/app-log.txt" || true
+
+          # Run whatever tests the scheme has
+          STATUS=0
+          xcodebuild "${ARGS[@]}" ENABLE_TESTABILITY=YES \
+            -resultBundlePath "$ROOT/result.xcresult" test || STATUS=$?
+          xcrun xcresulttool export attachments --path "$ROOT/result.xcresult" \
+            --output-path "$ROOT/report/test-attachments" || true
+          exit $STATUS
+
+      - name: Copy crash reports
+        if: always()
+        run: |
+          mkdir -p report/crashes
+          cp ~/Library/Logs/DiagnosticReports/*.ips report/crashes/ 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: ios-test-report
+          path: report/
